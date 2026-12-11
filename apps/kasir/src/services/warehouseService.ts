@@ -1,7 +1,7 @@
 // Service layer pengelolaan Gudang (Warehouse) dan Ledger Pergerakan Stok di Aplikasi Kasir Diko
 // Mengikuti aturan mutlak AGENTS.md Rule 2.4: Stok adalah Ledger, Bukan Angka yang Di-Update Langsung!
 
-import { PergerakanStok, generateId } from '@kasir-pintar/core';
+import { PergerakanStok, ItemKeranjang, generateId } from '@kasir-pintar/core';
 import { catalogService } from './catalogService';
 
 export interface Gudang {
@@ -367,5 +367,109 @@ export const warehouseService = {
     }
 
     return newEntry;
+  },
+
+  // Catat Pergerakan Stok Keluar dari Penjualan Kasir (Append-Only Ledger, Rule 2.4)
+  // Tidak pernah memblokir penjualan walaupun stok habis / menjadi minus (oversell diterima)
+  catatPenjualan(data: {
+    transaksi_id: string;
+    nomor_struk: string;
+    items: ItemKeranjang[];
+  }): PergerakanStokRecord[] {
+    const products = catalogService.getProducts();
+    const warehouses = this.getGudang();
+    const defaultWarehouse = warehouses.find((g) => g.kode === 'GD-02') || warehouses[0];
+    const now = new Date().toISOString();
+
+    const newEntries: PergerakanStokRecord[] = [];
+
+    for (const item of data.items) {
+      const product = products.find((p) => p.id === item.produk_id);
+      if (!product || !product.lacak_stok) continue;
+
+      newEntries.push({
+        id: generateId(),
+        merchant_id: DEFAULT_MERCHANT_ID,
+        produk_id: item.produk_id,
+        produk_nama: item.nama_produk,
+        gudang_id: defaultWarehouse?.id || 'g-2',
+        gudang_nama: defaultWarehouse?.nama || 'Gudang Dapur & Bar',
+        varian_id: item.varian_id,
+        qty: -Math.abs(item.qty), // Negatif = stok keluar penjualan
+        tipe: 'penjualan',
+        ref_id: data.transaksi_id,
+        nomor_referensi: data.nomor_struk,
+        catatan: `Penjualan kasir ${data.nomor_struk}`,
+        waktu_client: now,
+        waktu_server: now,
+      });
+    }
+
+    if (newEntries.length > 0 && isBrowser()) {
+      const allMovements = this.getPergerakanStok();
+      localStorage.setItem(
+        STORAGE_KEY_PERGERAKAN_STOK,
+        JSON.stringify([...newEntries, ...allMovements])
+      );
+    }
+
+    return newEntries;
+  },
+
+  // Pengembalian Stok akibat Void Transaksi -> Append baris positif baru (Audit Trail Utuh, Rule 2.4)
+  catatPengembalianVoid(data: {
+    transaksi_id: string;
+    nomor_struk: string;
+    items: ItemKeranjang[];
+    alasan: string;
+  }): PergerakanStokRecord[] {
+    const products = catalogService.getProducts();
+    const warehouses = this.getGudang();
+    const defaultWarehouse = warehouses.find((g) => g.kode === 'GD-02') || warehouses[0];
+    const now = new Date().toISOString();
+
+    const newEntries: PergerakanStokRecord[] = [];
+
+    for (const item of data.items) {
+      const product = products.find((p) => p.id === item.produk_id);
+      if (!product || !product.lacak_stok) continue;
+
+      newEntries.push({
+        id: generateId(),
+        merchant_id: DEFAULT_MERCHANT_ID,
+        produk_id: item.produk_id,
+        produk_nama: item.nama_produk,
+        gudang_id: defaultWarehouse?.id || 'g-2',
+        gudang_nama: defaultWarehouse?.nama || 'Gudang Dapur & Bar',
+        varian_id: item.varian_id,
+        qty: Math.abs(item.qty), // Positif = pengembalian stok karena void
+        tipe: 'penyesuaian',
+        ref_id: data.transaksi_id,
+        nomor_referensi: `VOID-${data.nomor_struk}`,
+        catatan: `Pengembalian stok Void ${data.nomor_struk}: ${data.alasan}`,
+        waktu_client: now,
+        waktu_server: now,
+      });
+    }
+
+    if (newEntries.length > 0 && isBrowser()) {
+      const allMovements = this.getPergerakanStok();
+      localStorage.setItem(
+        STORAGE_KEY_PERGERAKAN_STOK,
+        JSON.stringify([...newEntries, ...allMovements])
+      );
+    }
+
+    return newEntries;
+  },
+
+  // Peta cepat stok saat ini per produk_id (untuk tampilan badge stok di layar kasir)
+  getStokMap(): Record<string, number> {
+    const summary = this.getStokRingkasan();
+    const map: Record<string, number> = {};
+    for (const row of summary) {
+      map[row.produk_id] = row.total_stok;
+    }
+    return map;
   },
 };

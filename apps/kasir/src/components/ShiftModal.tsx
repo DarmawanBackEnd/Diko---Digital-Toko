@@ -41,7 +41,7 @@ export function ShiftModal({ onClose }: ShiftModalProps) {
   };
 
   const handleCloseShift = () => {
-    const summary = closeShift(kasFisikNum);
+    const summary = closeShift(kasFisikNum, currentUser?.nama || 'Kasir');
     setShiftSummary(summary);
   };
 

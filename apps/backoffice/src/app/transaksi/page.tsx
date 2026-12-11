@@ -1,0 +1,409 @@
+'use client';
+
+// Halaman Daftar Transaksi & Audit Struk Backoffice Diko
+// Menampilkan snapshot item transaksi, UUIDv7, waktu_client vs waktu_server, dan pratinjau struk 58mm
+
+import { useState, useEffect, useMemo } from 'react';
+import {
+  Search,
+  Receipt,
+  Eye,
+  X,
+  RefreshCw,
+  CheckCircle2,
+  Banknote,
+  QrCode,
+  ShieldCheck,
+} from 'lucide-react';
+import { formatRupiahFull } from '@kasir-pintar/core';
+import { Sidebar } from '../../components/Sidebar';
+import {
+  backofficeTransactionService,
+  type BackofficeTransaction,
+} from '../../services/transactionService';
+
+export default function TransaksiPage() {
+  const [transactions, setTransactions] = useState<BackofficeTransaction[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [methodFilter, setMethodFilter] = useState<'all' | 'tunai' | 'qris'>('all');
+  const [selectedTx, setSelectedTx] = useState<BackofficeTransaction | null>(null);
+  const [toast, setToast] = useState('');
+
+  const loadData = () => {
+    setTransactions(backofficeTransactionService.getTransactions());
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const filtered = useMemo(() => {
+    return transactions.filter((tx) => {
+      const matchMethod = methodFilter === 'all' || tx.metode_bayar === methodFilter;
+      const q = searchQuery.trim().toLowerCase();
+      const matchSearch =
+        !q ||
+        tx.nomor_struk.toLowerCase().includes(q) ||
+        tx.kasir_nama.toLowerCase().includes(q) ||
+        tx.id.toLowerCase().includes(q) ||
+        tx.items.some((item) => item.nama_produk.toLowerCase().includes(q));
+      return matchMethod && matchSearch;
+    });
+  }, [transactions, methodFilter, searchQuery]);
+
+  const summary = useMemo(() => {
+    const omzet = filtered.reduce((s, t) => s + t.total, 0);
+    const tunai = filtered
+      .filter((t) => t.metode_bayar === 'tunai')
+      .reduce((s, t) => s + t.total, 0);
+    const qris = filtered
+      .filter((t) => t.metode_bayar === 'qris')
+      .reduce((s, t) => s + t.total, 0);
+    return { count: filtered.length, omzet, tunai, qris };
+  }, [filtered]);
+
+  const handleSimulateSync = () => {
+    const incoming = backofficeTransactionService.simulateIncomingSync();
+    loadData();
+    setToast(`Batch sync masuk: ${incoming.nomor_struk} (${formatRupiahFull(incoming.total)})`);
+    setTimeout(() => setToast(''), 3500);
+  };
+
+  const formatDateTime = (iso: string) => {
+    try {
+      return new Date(iso).toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  return (
+    <div className="bo-layout">
+      <Sidebar />
+
+      <main className="bo-main">
+        <header className="bo-header">
+          <h1 className="bo-header-title">Daftar Transaksi</h1>
+          <button
+            type="button"
+            className="bo-btn bo-btn-secondary"
+            onClick={handleSimulateSync}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
+            <RefreshCw size={14} />
+            <span>Simulasi Sync Masuk (D1)</span>
+          </button>
+        </header>
+
+        <div className="bo-content">
+          {toast && (
+            <div
+              style={{
+                marginBottom: 16,
+                padding: '10px 14px',
+                borderRadius: 8,
+                background: 'var(--color-enamel-50)',
+                border: '1px solid var(--color-enamel-100)',
+                color: 'var(--color-enamel-900)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 13,
+                fontWeight: 600,
+              }}
+            >
+              <CheckCircle2 size={16} color="var(--color-enamel-600)" />
+              <span>{toast}</span>
+            </div>
+          )}
+
+          {/* KPI Strip */}
+          <div className="bo-stats-grid">
+            <div className="bo-stat-card">
+              <div className="bo-stat-label">Total Nilai Transaksi</div>
+              <div className="bo-stat-value" style={{ fontFamily: 'var(--font-mono)' }}>
+                {formatRupiahFull(summary.omzet)}
+              </div>
+              <div className="bo-stat-change" style={{ color: 'var(--color-muted-foreground)' }}>
+                {summary.count} struk tercatat
+              </div>
+            </div>
+            <div className="bo-stat-card">
+              <div className="bo-stat-label" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <Banknote size={14} color="var(--color-enamel-600)" />
+                <span>Tunai</span>
+              </div>
+              <div className="bo-stat-value" style={{ fontFamily: 'var(--font-mono)' }}>
+                {formatRupiahFull(summary.tunai)}
+              </div>
+            </div>
+            <div className="bo-stat-card">
+              <div className="bo-stat-label" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <QrCode size={14} color="var(--color-enamel-600)" />
+                <span>QRIS</span>
+              </div>
+              <div className="bo-stat-value" style={{ fontFamily: 'var(--font-mono)' }}>
+                {formatRupiahFull(summary.qris)}
+              </div>
+            </div>
+            <div className="bo-stat-card">
+              <div className="bo-stat-label" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <ShieldCheck size={14} color="var(--color-enamel-600)" />
+                <span>Idempotensi</span>
+              </div>
+              <div className="bo-stat-value" style={{ fontSize: '1.15rem', color: 'var(--color-enamel-600)' }}>
+                UUIDv7 Aktif
+              </div>
+              <div className="bo-stat-change" style={{ color: 'var(--color-muted-foreground)' }}>
+                Bebas duplikasi retry
+              </div>
+            </div>
+          </div>
+
+          {/* Search & Filter */}
+          <div className="bo-action-bar">
+            <div className="bo-search-box" style={{ flex: 1, maxWidth: 380 }}>
+              <Search size={15} color="var(--color-muted-foreground)" />
+              <input
+                type="text"
+                placeholder="Cari no. struk (D1-...), kasir, UUIDv7, atau menu..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+
+            <select
+              className="bo-select"
+              style={{ width: 'auto', minWidth: 160 }}
+              value={methodFilter}
+              onChange={(e) => setMethodFilter(e.target.value as 'all' | 'tunai' | 'qris')}
+              aria-label="Filter Metode Pembayaran"
+            >
+              <option value="all">Semua Metode Bayar</option>
+              <option value="tunai">Tunai</option>
+              <option value="qris">QRIS</option>
+            </select>
+          </div>
+
+          {/* Table */}
+          <div className="bo-table-wrapper">
+            <table className="bo-table">
+              <thead>
+                <tr>
+                  <th>No. Struk & UUIDv7</th>
+                  <th>Waktu Kasir</th>
+                  <th>Kasir</th>
+                  <th>Item Pesanan (Snapshot)</th>
+                  <th>Metode</th>
+                  <th style={{ textAlign: 'right' }}>Total</th>
+                  <th style={{ textAlign: 'right' }}>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: 36, color: 'var(--color-muted-foreground)' }}>
+                      <Receipt size={26} style={{ opacity: 0.4, marginBottom: 6 }} />
+                      <div>Tidak ada transaksi yang sesuai filter.</div>
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.map((tx) => {
+                    const totalQty = tx.items.reduce((s, i) => s + i.qty, 0);
+                    return (
+                      <tr key={tx.id}>
+                        <td>
+                          <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+                            {tx.nomor_struk}
+                          </div>
+                          <div
+                            title={tx.id}
+                            style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--color-muted-foreground)' }}
+                          >
+                            {tx.id.slice(0, 14)}...
+                          </div>
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(tx.waktu_client)}</td>
+                        <td style={{ fontWeight: 600 }}>{tx.kasir_nama}</td>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>
+                            {tx.items[0]?.nama_produk}
+                            {tx.items.length > 1 && (
+                              <span style={{ color: 'var(--color-muted-foreground)', fontWeight: 500 }}>
+                                {' '}
+                                +{tx.items.length - 1} menu lain
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--color-muted-foreground)' }}>
+                            {totalQty} item{tx.diskon_transaksi > 0 ? ` • Diskon ${formatRupiahFull(tx.diskon_transaksi)}` : ''}
+                          </div>
+                        </td>
+                        <td>
+                          <span
+                            className={`bo-badge ${
+                              tx.metode_bayar === 'tunai' ? 'bo-badge--success' : 'bo-badge--neutral'
+                            }`}
+                          >
+                            {tx.metode_bayar === 'tunai' ? 'Tunai' : 'QRIS'}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+                          {formatRupiahFull(tx.total)}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="bo-btn bo-btn-secondary"
+                            onClick={() => setSelectedTx(tx)}
+                            style={{ padding: '5px 10px', fontSize: 12 }}
+                          >
+                            <Eye size={13} />
+                            <span>Detail</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+
+      {/* Modal Detail Transaksi & Snapshot Struk */}
+      {selectedTx && (
+        <div className="bo-modal-overlay" role="dialog" aria-modal="true" onClick={() => setSelectedTx(null)}>
+          <div className="bo-modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="bo-modal-header">
+              <div>
+                <h2 className="bo-modal-title">Detail Struk {selectedTx.nomor_struk}</h2>
+                <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--color-muted-foreground)', marginTop: 2 }}>
+                  UUIDv7: {selectedTx.id}
+                </div>
+              </div>
+              <button type="button" className="bo-btn bo-btn-ghost" onClick={() => setSelectedTx(null)} aria-label="Tutup">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="bo-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 10,
+                  padding: 12,
+                  borderRadius: 8,
+                  background: 'var(--color-latar)',
+                  border: '1px solid var(--color-border)',
+                  fontSize: 12,
+                }}
+              >
+                <div>
+                  <div style={{ color: 'var(--color-muted-foreground)' }}>Kasir / Device</div>
+                  <div style={{ fontWeight: 700, marginTop: 2 }}>
+                    {selectedTx.kasir_nama} ({selectedTx.device_kode})
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: 'var(--color-muted-foreground)' }}>Metode Pembayaran</div>
+                  <div style={{ fontWeight: 700, marginTop: 2, textTransform: 'uppercase' }}>
+                    {selectedTx.metode_bayar}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: 'var(--color-muted-foreground)' }}>Waktu Client (Kasir)</div>
+                  <div style={{ fontWeight: 600, marginTop: 2 }}>{formatDateTime(selectedTx.waktu_client)}</div>
+                </div>
+                <div>
+                  <div style={{ color: 'var(--color-muted-foreground)' }}>Waktu Server (Audit)</div>
+                  <div style={{ fontWeight: 600, marginTop: 2 }}>{formatDateTime(selectedTx.waktu_server)}</div>
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8 }}>
+                  Rincian Item (Snapshot Harga Saat Transaksi)
+                </div>
+                <div style={{ border: '1px solid var(--color-border)', borderRadius: 8, overflow: 'hidden' }}>
+                  {selectedTx.items.map((item, idx) => (
+                    <div
+                      key={`${item.produk_id}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        padding: '10px 12px',
+                        borderBottom: idx < selectedTx.items.length - 1 ? '1px solid var(--color-border)' : 'none',
+                        fontSize: 13,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 600 }}>{item.nama_produk}</div>
+                        <div style={{ fontSize: 11, color: 'var(--color-muted-foreground)', fontFamily: 'var(--font-mono)' }}>
+                          {item.qty} x {formatRupiahFull(item.harga_satuan)}
+                        </div>
+                      </div>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+                        {formatRupiahFull(item.qty * item.harga_satuan - item.diskon)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  borderTop: '1px solid var(--color-border)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  fontSize: 13,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--color-muted-foreground)' }}>Subtotal</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{formatRupiahFull(selectedTx.subtotal)}</span>
+                </div>
+                {selectedTx.diskon_transaksi > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--color-status-gagal)' }}>
+                    <span>Diskon Transaksi</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>-{formatRupiahFull(selectedTx.diskon_transaksi)}</span>
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: 15, paddingTop: 4 }}>
+                  <span>Total Akhir</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{formatRupiahFull(selectedTx.total)}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--color-muted-foreground)' }}>
+                  <span>Dibayar ({selectedTx.metode_bayar.toUpperCase()})</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{formatRupiahFull(selectedTx.dibayar)}</span>
+                </div>
+                {selectedTx.metode_bayar === 'tunai' && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--color-muted-foreground)' }}>
+                    <span>Kembalian</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{formatRupiahFull(selectedTx.kembalian)}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="bo-modal-footer">
+              <button type="button" className="bo-btn bo-btn-primary" onClick={() => setSelectedTx(null)}>
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

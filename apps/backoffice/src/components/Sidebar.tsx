@@ -122,7 +122,7 @@ export function Sidebar() {
         </div>
         <div style={{ overflow: 'hidden' }}>
           <div style={{ fontSize: 12, fontWeight: 600, color: '#FFFFFF' }}>Diko Coffee & Eatery</div>
-          <div style={{ fontSize: 10, color: 'rgba(255, 255, 255, 0.5)' }}>Outlet Utama (K1)</div>
+          <div style={{ fontSize: 10, color: 'rgba(255, 255, 255, 0.5)' }}>Outlet Utama (D1)</div>
         </div>
       </div>
     </aside>

@@ -47,7 +47,7 @@ export function LoginPage() {
     if (pin === user.pin) {
       login({ id: user.id, nama: user.nama.split(' ')[0] || user.nama, peran: user.peran }, MERCHANT_ID);
     } else {
-      setError('PIN salah (Gunakan 1234)');
+      setError(`PIN salah untuk ${user.nama} (Gunakan ${user.pin})`);
       setPin('');
     }
   }, [selectedUser, pin, login]);

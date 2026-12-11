@@ -4,7 +4,9 @@
   "private": true,
   "scripts": {
     "dev": "next dev --port 3000",
+    "prebuild": "pnpm --filter @kasir-pintar/core build",
     "build": "next build",
+    "build:vercel": "pnpm --filter @kasir-pintar/core build && next build",
     "start": "next start",
     "lint": "next lint"
   },

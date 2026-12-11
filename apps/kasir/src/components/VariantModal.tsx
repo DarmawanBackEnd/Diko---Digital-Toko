@@ -9,7 +9,9 @@ export interface ProductItem {
   id: string;
   kategori_id: string;
   nama: string;
+  sku?: string | null;
   harga: number;
+  lacak_stok?: boolean;
   variants?: {
     id: string;
     nama: string;
@@ -85,7 +87,7 @@ export function VariantModal({ product, onClose, onConfirm }: VariantModalProps)
 
   const handleConfirm = () => {
     const variantSuffix = selectedVariant ? ` (${selectedVariant.nama})` : '';
-    const finalName = `${product.nama}${variantSuffix}${catatan.trim() ? ` [${catatan.trim()}]` : ''}`;
+    const finalName = `${product.nama}${variantSuffix}`;
 
     onConfirm({
       produk_id: product.id,

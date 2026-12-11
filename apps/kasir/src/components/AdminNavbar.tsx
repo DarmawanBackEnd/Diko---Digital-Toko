@@ -1,32 +1,92 @@
-// Komponen Navigasi Header untuk Halaman Manajemen Menu & Warehouse di Kasir SPA
+// Komponen Navigasi Header untuk Halaman Manajemen, Transaksi & Laporan di Kasir SPA
+// Menerapkan kontrol akses peran: Kasir (POS & Riwayat) vs Owner (Menu, Gudang, Laporan)
+
 import { useNavigate, useLocation } from 'react-router-dom';
-import { ShoppingCart, UtensilsCrossed, Package, ArrowLeft, User } from 'lucide-react';
+import {
+  ShoppingCart,
+  UtensilsCrossed,
+  Package,
+  ArrowLeft,
+  User,
+  Receipt,
+  BarChart3,
+  LogOut,
+} from 'lucide-react';
 import { useAuthStore } from '../stores/authStore';
 
 export function AdminNavbar({ title }: { title: string }) {
   const navigate = useNavigate();
   const location = useLocation();
   const currentUser = useAuthStore((state) => state.currentUser);
+  const logout = useAuthStore((state) => state.logout);
+  const isOwner = currentUser?.peran === 'owner';
+
+  const navTabs = [
+    { path: '/', label: 'Kasir POS', icon: ShoppingCart, ownerOnly: false },
+    { path: '/transaksi', label: 'Transaksi', icon: Receipt, ownerOnly: false },
+    { path: '/laporan', label: 'Laporan', icon: BarChart3, ownerOnly: true },
+    { path: '/produk', label: 'Kelola Menu', icon: UtensilsCrossed, ownerOnly: true },
+    { path: '/warehouse', label: 'Gudang & Stok', icon: Package, ownerOnly: true },
+  ].filter((tab) => !tab.ownerOnly || isOwner);
 
   return (
-    <header className="bo-header" style={{ position: 'sticky', top: 0, zIndex: 10, background: 'var(--color-kertas)', borderBottom: '1px solid var(--color-garis)', padding: '0 20px', height: '60px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+    <header
+      className="bo-header"
+      style={{
+        position: 'sticky',
+        top: 0,
+        zIndex: 10,
+        background: 'var(--color-kertas)',
+        borderBottom: '1px solid var(--color-garis)',
+        padding: '0 20px',
+        minHeight: '60px',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        flexWrap: 'wrap',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
         {/* Tombol Cepat Kembali ke Layar Kasir */}
         <button
           type="button"
           onClick={() => navigate('/')}
           className="bo-btn bo-btn-secondary"
-          style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, padding: '8px 14px', borderRadius: 'var(--radius-md)', background: 'var(--color-latar)', border: '1px solid var(--color-garis)', color: 'var(--color-enamel-900)' }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            fontWeight: 600,
+            padding: '8px 14px',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--color-latar)',
+            border: '1px solid var(--color-garis)',
+            color: 'var(--color-enamel-900)',
+          }}
           title="Kembali ke Layar Kasir POS"
         >
           <ArrowLeft size={16} />
-          <span>Layar Kasir</span>
+          <span>Kasir</span>
         </button>
 
         <div style={{ width: 1, height: 24, background: 'var(--color-garis)' }} />
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div style={{ width: 32, height: 32, background: 'var(--color-enamel-600)', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 800, fontSize: 16 }}>
+          <div
+            style={{
+              width: 32,
+              height: 32,
+              background: 'var(--color-enamel-600)',
+              borderRadius: 8,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#fff',
+              fontWeight: 800,
+              fontSize: 16,
+            }}
+          >
             D
           </div>
           <div>
@@ -39,84 +99,117 @@ export function AdminNavbar({ title }: { title: string }) {
       </div>
 
       {/* Tab Navigasi Tengah */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--color-latar)', padding: 4, borderRadius: 'var(--radius-md)', border: '1px solid var(--color-garis)' }}>
-        <button
-          type="button"
-          onClick={() => navigate('/')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '6px 12px',
-            borderRadius: 'var(--radius-sm)',
-            border: 'none',
-            background: location.pathname === '/' ? 'var(--color-kertas)' : 'transparent',
-            color: location.pathname === '/' ? 'var(--color-enamel-600)' : 'var(--color-teks-2)',
-            fontWeight: 600,
-            fontSize: 13,
-            cursor: 'pointer',
-            boxShadow: location.pathname === '/' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-          }}
-        >
-          <ShoppingCart size={15} />
-          <span>Kasir POS</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => navigate('/produk')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '6px 12px',
-            borderRadius: 'var(--radius-sm)',
-            border: 'none',
-            background: location.pathname === '/produk' ? 'var(--color-kertas)' : 'transparent',
-            color: location.pathname === '/produk' ? 'var(--color-enamel-600)' : 'var(--color-teks-2)',
-            fontWeight: 600,
-            fontSize: 13,
-            cursor: 'pointer',
-            boxShadow: location.pathname === '/produk' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-          }}
-        >
-          <UtensilsCrossed size={15} />
-          <span>Kelola Menu</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => navigate('/warehouse')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '6px 12px',
-            borderRadius: 'var(--radius-sm)',
-            border: 'none',
-            background: location.pathname === '/warehouse' ? 'var(--color-kertas)' : 'transparent',
-            color: location.pathname === '/warehouse' ? 'var(--color-enamel-600)' : 'var(--color-teks-2)',
-            fontWeight: 600,
-            fontSize: 13,
-            cursor: 'pointer',
-            boxShadow: location.pathname === '/warehouse' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-          }}
-        >
-          <Package size={15} />
-          <span>Gudang & Stok</span>
-        </button>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          background: 'var(--color-latar)',
+          padding: 4,
+          borderRadius: 'var(--radius-md)',
+          border: '1px solid var(--color-garis)',
+          overflowX: 'auto',
+        }}
+      >
+        {navTabs.map((tab) => {
+          const Icon = tab.icon;
+          const isActive = location.pathname === tab.path;
+          return (
+            <button
+              key={tab.path}
+              type="button"
+              onClick={() => navigate(tab.path)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 12px',
+                borderRadius: 'var(--radius-sm)',
+                border: 'none',
+                background: isActive ? 'var(--color-kertas)' : 'transparent',
+                color: isActive ? 'var(--color-enamel-600)' : 'var(--color-teks-2)',
+                fontWeight: isActive ? 700 : 600,
+                fontSize: 13,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                boxShadow: isActive ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+              }}
+            >
+              <Icon size={15} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Profil Akun di Kanan */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px', background: 'var(--color-latar)', borderRadius: 'var(--radius-full)', border: '1px solid var(--color-garis)' }}>
-          <div style={{ width: 24, height: 24, borderRadius: '50%', background: 'var(--color-enamel-100)', color: 'var(--color-enamel-900)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700 }}>
+      {/* Profil Akun & Ganti Pengguna */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '4px 10px',
+            background: 'var(--color-latar)',
+            borderRadius: 'var(--radius-full)',
+            border: '1px solid var(--color-garis)',
+          }}
+        >
+          <div
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: '50%',
+              background: 'var(--color-enamel-100)',
+              color: 'var(--color-enamel-900)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 11,
+              fontWeight: 700,
+            }}
+          >
             {currentUser?.nama ? currentUser.nama.charAt(0).toUpperCase() : <User size={12} />}
           </div>
           <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-enamel-900)' }}>
-            {currentUser?.nama || 'Owner'}
+            {currentUser?.nama || 'Kasir'}
+          </span>
+          <span
+            style={{
+              fontSize: 10,
+              fontWeight: 700,
+              padding: '1px 6px',
+              borderRadius: 999,
+              background: isOwner ? 'var(--color-enamel-600)' : 'var(--color-latar-2)',
+              color: isOwner ? '#FFFFFF' : 'var(--color-teks-2)',
+              textTransform: 'uppercase',
+            }}
+          >
+            {isOwner ? 'Owner' : 'Kasir'}
           </span>
         </div>
+
+        <button
+          type="button"
+          onClick={logout}
+          title="Ganti Akun / Logout"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '6px 10px',
+            borderRadius: 'var(--radius-md)',
+            border: '1px solid var(--color-garis)',
+            background: 'var(--color-kertas)',
+            color: 'var(--color-teks-2)',
+            fontSize: 12,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          <LogOut size={14} />
+          <span>Ganti Akun</span>
+        </button>
       </div>
     </header>
   );

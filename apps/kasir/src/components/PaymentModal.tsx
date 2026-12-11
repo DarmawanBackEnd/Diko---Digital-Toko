@@ -3,12 +3,13 @@
 // Menggunakan icon murni dari lucide-react (Bebas Emoticon)
 
 import { useState, useCallback, useEffect } from 'react';
-import { Banknote, QrCode, X, Delete, CheckCircle2 } from 'lucide-react';
+import { Banknote, QrCode, X, Delete, CheckCircle2, Utensils, ShoppingCart } from 'lucide-react';
 import { formatRupiah, calculateTransaction, validatePayment } from '@kasir-pintar/core';
 import type { MetodeBayar } from '@kasir-pintar/core';
 import { useCartStore } from '../stores/cartStore';
 import { useShiftStore } from '../stores/shiftStore';
 import { useAuthStore } from '../stores/authStore';
+import { transactionService } from '../services/transactionService';
 import type { ReceiptData } from './ReceiptModal';
 
 interface PaymentModalProps {
@@ -25,11 +26,17 @@ export function PaymentModal({ total, onClose, onSuccess }: PaymentModalProps) {
 
   const items = useCartStore((state) => state.items);
   const diskonTransaksi = useCartStore((state) => state.diskonTransaksi);
+  const tipePesanan = useCartStore((state) => state.tipePesanan);
+  const namaMeja = useCartStore((state) => state.namaMeja);
+  const setTipePesanan = useCartStore((state) => state.setTipePesanan);
+  const setNamaMeja = useCartStore((state) => state.setNamaMeja);
   const getSubtotal = useCartStore((state) => state.getSubtotal);
   const clearCart = useCartStore((state) => state.clearCart);
 
   const currentUser = useAuthStore((state) => state.currentUser);
+  const shiftId = useShiftStore((state) => state.shiftId);
   const recordTransaction = useShiftStore((state) => state.recordTransaction);
+  const refreshSyncStatus = useShiftStore((state) => state.refreshSyncStatus);
 
   const dibayarNum = parseInt(dibayar, 10) || 0;
 
@@ -48,9 +55,11 @@ export function PaymentModal({ total, onClose, onSuccess }: PaymentModalProps) {
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
       if (e.key === 'Escape') {
         onClose();
-      } else if (e.key === 'Enter') {
+      } else if (e.key === 'Enter' && !isInput) {
         if (validation.valid) {
           handlePay();
         }
@@ -63,39 +72,70 @@ export function PaymentModal({ total, onClose, onSuccess }: PaymentModalProps) {
   const handlePay = useCallback(() => {
     if (!validation.valid) return;
 
+    const subtotal = getSubtotal();
+    const dibayarFinal = metodeBayar === 'qris' ? result.total : dibayarNum;
+
+    // Rule 2.2: Simpan SINKRON ke penyimpanan lokal + Outbox + Ledger Stok (tanpa await fetch!)
+    const { transaction } = transactionService.createTransaction({
+      shift_id: shiftId || 'no-shift',
+      kasir_nama: currentUser?.nama || 'Kasir',
+      items: [...items],
+      subtotal,
+      diskon_transaksi: diskonTransaksi,
+      total: result.total,
+      metode_bayar: metodeBayar,
+      dibayar: dibayarFinal,
+      kembalian,
+      tipe_pesanan: tipePesanan,
+      nomor_meja: namaMeja,
+    });
+
     recordTransaction(result.total, metodeBayar);
 
-    const counter = Math.floor(100000 + Math.random() * 900000);
+    // Worker background non-blocking: jika online, kirim outbox secara asinkron
+    if (!transactionService.isOfflineMode()) {
+      setTimeout(() => {
+        transactionService.flushOutbox();
+        refreshSyncStatus();
+      }, 700);
+    }
+
     const receiptData: ReceiptData = {
-      nomorStruk: `D1-${counter}`,
-      waktu: new Date().toLocaleString('id-ID', {
+      nomorStruk: transaction.nomor_struk,
+      waktu: new Date(transaction.waktu_client).toLocaleString('id-ID', {
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
       }),
-      kasirNama: currentUser?.nama || 'Kasir',
+      kasirNama: transaction.kasir_nama,
       items: [...items],
-      subtotal: getSubtotal(),
+      subtotal,
       diskonTransaksi,
       total: result.total,
       metodeBayar,
-      dibayar: dibayarNum,
+      dibayar: dibayarFinal,
       kembalian,
+      tipePesanan,
+      nomorMeja: namaMeja.trim() || undefined,
     };
 
     clearCart();
     onSuccess(receiptData);
   }, [
     validation.valid,
+    shiftId,
     recordTransaction,
+    refreshSyncStatus,
     result.total,
     metodeBayar,
     currentUser,
     items,
     getSubtotal,
     diskonTransaksi,
+    tipePesanan,
+    namaMeja,
     dibayarNum,
     kembalian,
     clearCart,
@@ -153,6 +193,91 @@ export function PaymentModal({ total, onClose, onSuccess }: PaymentModalProps) {
             >
               {formatRupiah(total)}
             </div>
+          </div>
+
+          {/* Pilihan Tipe Pesanan (Dine-in / Takeaway) & No. Meja / Nama */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: 8,
+              borderRadius: 'var(--radius-lg)',
+              background: 'var(--color-latar)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            <div
+              style={{
+                display: 'inline-flex',
+                background: 'var(--color-kertas)',
+                border: '1px solid var(--color-border)',
+                borderRadius: 8,
+                padding: 3,
+                flexShrink: 0,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setTipePesanan('dine_in')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '6px 10px',
+                  borderRadius: 6,
+                  border: 'none',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: tipePesanan === 'dine_in' ? 'var(--color-enamel-600)' : 'transparent',
+                  color: tipePesanan === 'dine_in' ? '#FFFFFF' : 'var(--color-teks-2)',
+                }}
+              >
+                <Utensils size={13} />
+                <span>Dine-in</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTipePesanan('takeaway')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '6px 10px',
+                  borderRadius: 6,
+                  border: 'none',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: tipePesanan === 'takeaway' ? 'var(--color-enamel-600)' : 'transparent',
+                  color: tipePesanan === 'takeaway' ? '#FFFFFF' : 'var(--color-teks-2)',
+                }}
+              >
+                <ShoppingCart size={13} />
+                <span>Takeaway</span>
+              </button>
+            </div>
+
+            <input
+              type="text"
+              value={namaMeja}
+              onChange={(e) => setNamaMeja(e.target.value)}
+              placeholder={tipePesanan === 'dine_in' ? 'No. Meja / Nama...' : 'Atas Nama...'}
+              aria-label="Nomor meja atau nama pelanggan"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 36,
+                padding: '0 10px',
+                borderRadius: 8,
+                border: '1px solid var(--color-border)',
+                background: 'var(--color-kertas)',
+                fontSize: 12.5,
+                color: 'var(--color-enamel-900)',
+                outline: 'none',
+              }}
+            />
           </div>
 
           {/* Toggle Metode Pembayaran — Lucide Icons */}

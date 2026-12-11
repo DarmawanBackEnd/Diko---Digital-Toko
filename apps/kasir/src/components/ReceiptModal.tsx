@@ -12,6 +12,8 @@ import {
   Receipt,
   ChefHat,
   Layers,
+  Copy,
+  MessageCircle,
 } from 'lucide-react';
 import { formatRupiah } from '@kasir-pintar/core';
 import type { ItemKeranjang, MetodeBayar } from '@kasir-pintar/core';
@@ -27,6 +29,7 @@ export interface ReceiptData {
   metodeBayar: MetodeBayar;
   dibayar: number;
   kembalian: number;
+  tipePesanan?: 'dine_in' | 'takeaway';
   nomorMeja?: string;
   catatanPesanan?: string;
 }
@@ -50,6 +53,59 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
   const handleToggleAutoKitchen = (enabled: boolean) => {
     setAutoKitchen(enabled);
     localStorage.setItem('diko_auto_kitchen_ticket', String(enabled));
+  };
+
+  const buildDigitalReceiptText = () => {
+    const tipeLabel = data.tipePesanan === 'takeaway' ? 'TAKEAWAY' : 'DINE-IN';
+    const lines = [
+      'DIKO - DIGITAL TOKO',
+      'Outlet Pusat — Jakarta',
+      '--------------------------------',
+      `No   : ${data.nomorStruk}`,
+      `Tgl  : ${data.waktu}`,
+      `Kasir: ${data.kasirNama} (${tipeLabel})`,
+    ];
+    if (data.nomorMeja) {
+      lines.push(`Meja/Nama: ${data.nomorMeja}`);
+    }
+    lines.push('--------------------------------');
+    for (const item of data.items) {
+      lines.push(item.nama_produk);
+      lines.push(`  ${item.qty} x ${formatRupiah(item.harga_satuan)} = ${formatRupiah(item.qty * item.harga_satuan)}`);
+      if (item.catatan) lines.push(`  * ${item.catatan}`);
+      if (item.diskon > 0) lines.push(`  Diskon item: -${formatRupiah(item.diskon * item.qty)}`);
+    }
+    lines.push('--------------------------------');
+    lines.push(`Subtotal : ${formatRupiah(data.subtotal)}`);
+    if (data.diskonTransaksi > 0) {
+      lines.push(`Diskon   : -${formatRupiah(data.diskonTransaksi)}`);
+    }
+    lines.push(`TOTAL    : ${formatRupiah(data.total)}`);
+    lines.push(`Bayar (${data.metodeBayar.toUpperCase()}): ${formatRupiah(data.dibayar)}`);
+    if (data.metodeBayar === 'tunai') {
+      lines.push(`Kembali  : ${formatRupiah(data.kembalian)}`);
+    }
+    lines.push('--------------------------------');
+    lines.push('Terima kasih telah berbelanja di Diko!');
+    return lines.join('\n');
+  };
+
+  const handleCopyReceipt = async () => {
+    try {
+      await navigator.clipboard.writeText(buildDigitalReceiptText());
+      setPrintSuccessMsg('Teks struk digital berhasil disalin ke clipboard');
+      setTimeout(() => setPrintSuccessMsg(null), 3000);
+    } catch {
+      setPrintSuccessMsg('Gagal menyalin otomatis — izinkan akses clipboard browser');
+      setTimeout(() => setPrintSuccessMsg(null), 3000);
+    }
+  };
+
+  const handleSendWhatsApp = () => {
+    const encoded = encodeURIComponent(buildDigitalReceiptText());
+    window.open(`https://wa.me/?text=${encoded}`, '_blank', 'noopener,noreferrer');
+    setPrintSuccessMsg('Membuka WhatsApp untuk mengirim struk digital');
+    setTimeout(() => setPrintSuccessMsg(null), 3000);
   };
 
   const handlePrint = (type: 'customer' | 'kitchen' | 'both') => {
@@ -178,11 +234,11 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
                   </div>
                   <div className="receipt-row">
                     <span>Kasir: {data.kasirNama}</span>
-                    <span>Dev: D1 (Tablet)</span>
+                    <span>{data.tipePesanan === 'takeaway' ? 'TAKEAWAY' : 'DINE-IN'}</span>
                   </div>
                   {data.nomorMeja && (
                     <div className="receipt-row" style={{ fontWeight: 700 }}>
-                      <span>Meja: {data.nomorMeja}</span>
+                      <span>Meja/Nama: {data.nomorMeja}</span>
                     </div>
                   )}
 
@@ -283,11 +339,10 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
                     <span>No   : {data.nomorStruk}</span>
                     <span>{data.waktu}</span>
                   </div>
-                  {data.nomorMeja && (
-                    <div className="receipt-row" style={{ fontSize: 13, fontWeight: 800, color: '#A06A1B' }}>
-                      <span>MEJA : {data.nomorMeja}</span>
-                    </div>
-                  )}
+                  <div className="receipt-row" style={{ fontSize: 12.5, fontWeight: 800, color: '#A06A1B' }}>
+                    <span>TIPE : {data.tipePesanan === 'takeaway' ? 'TAKEAWAY' : 'DINE-IN'}</span>
+                    {data.nomorMeja && <span>{data.nomorMeja}</span>}
+                  </div>
                   <div className="receipt-row">
                     <span>Kasir: {data.kasirNama}</span>
                     <span>Dev: D1</span>
@@ -487,6 +542,53 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
             >
               <Layers size={16} style={{ color: '#38BDF8' }} />
               <span>{printingType === 'both' ? 'Mencetak...' : 'Cetak 2 Struk'}</span>
+            </button>
+          </div>
+
+          {/* Baris Cadangan Struk Digital (Fallback jika printer thermal mati / habis kertas) */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{
+                background: '#27272A',
+                borderColor: '#3F3F46',
+                color: '#E4E4E7',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                minHeight: 40,
+                padding: '0 10px',
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+              onClick={handleCopyReceipt}
+            >
+              <Copy size={14} />
+              <span>Salin Teks Struk</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{
+                background: 'rgba(16, 185, 129, 0.14)',
+                borderColor: 'rgba(16, 185, 129, 0.4)',
+                color: '#34D399',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                minHeight: 40,
+                padding: '0 10px',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+              onClick={handleSendWhatsApp}
+            >
+              <MessageCircle size={14} />
+              <span>Kirim WhatsApp</span>
             </button>
           </div>
 
