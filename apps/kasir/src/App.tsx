@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
+import type { PeranPengguna } from '@kasir-pintar/core';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
 import { LoginPage } from './pages/LoginPage';
 import { CashierPage } from './pages/CashierPage';
@@ -7,16 +9,29 @@ import { MenuPage } from './pages/MenuPage';
 import { WarehousePage } from './pages/WarehousePage';
 import { TransactionsPage } from './pages/TransactionsPage';
 import { ReportsPage } from './pages/ReportsPage';
-import { useAuthStore } from './stores/authStore';
+import { StaffPage } from './pages/StaffPage';
+import { useAuthStore, getRolePermissions } from './stores/authStore';
 
-function OwnerGuard({ children }: { children: ReactNode }) {
+function RoleGuard({
+  allowedRoles,
+  featureLabel,
+  requiredLabel,
+  children,
+}: {
+  allowedRoles: PeranPengguna[];
+  featureLabel: string;
+  requiredLabel: string;
+  children: ReactNode;
+}) {
   const currentUser = useAuthStore((state) => state.currentUser);
   const logout = useAuthStore((state) => state.logout);
   const navigate = useNavigate();
 
-  if (currentUser?.peran === 'owner') {
+  if (currentUser && allowedRoles.includes(currentUser.peran)) {
     return <>{children}</>;
   }
+
+  const perms = getRolePermissions(currentUser?.peran);
 
   return (
     <div
@@ -31,7 +46,7 @@ function OwnerGuard({ children }: { children: ReactNode }) {
     >
       <div
         style={{
-          maxWidth: 420,
+          maxWidth: 440,
           width: '100%',
           background: 'var(--color-kertas)',
           border: '1px solid var(--color-garis)',
@@ -57,11 +72,12 @@ function OwnerGuard({ children }: { children: ReactNode }) {
           <ShieldAlert size={26} />
         </div>
         <h2 style={{ fontSize: 18, fontWeight: 800, color: 'var(--color-enamel-900)' }}>
-          Akses Khusus Owner / Pemilik
+          Akses Terbatas ({requiredLabel})
         </h2>
         <p style={{ fontSize: 13, color: 'var(--color-teks-2)', marginTop: 8, lineHeight: 1.5 }}>
-          Akun <strong>{currentUser?.nama || 'Kasir'}</strong> memiliki peran <strong>Kasir</strong>.
-          Pengelolaan menu, gudang, dan laporan keuangan hanya dapat diakses oleh <strong>Budi (Owner)</strong> demi keamanan toko.
+          Akun <strong>{currentUser?.nama || 'Kasir'}</strong> masuk sebagai{' '}
+          <strong>{perms.roleLabel}</strong>. Halaman <strong>{featureLabel}</strong> hanya dapat
+          diakses oleh <strong>{requiredLabel}</strong> demi keamanan data & keuangan toko.
         </p>
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 20 }}>
           <button
@@ -80,7 +96,7 @@ function OwnerGuard({ children }: { children: ReactNode }) {
             style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 14px', minHeight: 42 }}
           >
             <LogOut size={15} />
-            <span>Masuk sebagai Owner</span>
+            <span>Ganti Akun</span>
           </button>
         </div>
       </div>
@@ -90,9 +106,10 @@ function OwnerGuard({ children }: { children: ReactNode }) {
 
 export function App() {
   const isLoggedIn = useAuthStore((state) => state.isLoggedIn);
+  const Router = Capacitor.isNativePlatform() ? HashRouter : BrowserRouter;
 
   return (
-    <BrowserRouter>
+    <Router>
       <Routes>
         <Route
           path="/login"
@@ -107,36 +124,52 @@ export function App() {
           element={isLoggedIn ? <TransactionsPage /> : <Navigate to="/login" replace />}
         />
         <Route
-          path="/laporan"
-          element={
-            isLoggedIn ? (
-              <OwnerGuard>
-                <ReportsPage />
-              </OwnerGuard>
-            ) : (
-              <Navigate to="/login" replace />
-            )
-          }
+          path="/warehouse"
+          element={isLoggedIn ? <WarehousePage /> : <Navigate to="/login" replace />}
         />
         <Route
           path="/produk"
           element={
             isLoggedIn ? (
-              <OwnerGuard>
+              <RoleGuard
+                allowedRoles={['owner', 'manager']}
+                featureLabel="Kelola Menu & Harga"
+                requiredLabel="Kepala Toko / Owner"
+              >
                 <MenuPage />
-              </OwnerGuard>
+              </RoleGuard>
             ) : (
               <Navigate to="/login" replace />
             )
           }
         />
         <Route
-          path="/warehouse"
+          path="/laporan"
           element={
             isLoggedIn ? (
-              <OwnerGuard>
-                <WarehousePage />
-              </OwnerGuard>
+              <RoleGuard
+                allowedRoles={['owner']}
+                featureLabel="Laporan Omzet & Audit Shift"
+                requiredLabel="Owner / Pemilik"
+              >
+                <ReportsPage />
+              </RoleGuard>
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
+        />
+        <Route
+          path="/staf"
+          element={
+            isLoggedIn ? (
+              <RoleGuard
+                allowedRoles={['owner']}
+                featureLabel="Kelola Staf & Akses PIN"
+                requiredLabel="Owner / Pemilik"
+              >
+                <StaffPage />
+              </RoleGuard>
             ) : (
               <Navigate to="/login" replace />
             )
@@ -145,6 +178,6 @@ export function App() {
         {/* Fallback route */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </BrowserRouter>
+    </Router>
   );
 }

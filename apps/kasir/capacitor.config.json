@@ -1,0 +1,11 @@
+{
+  "appId": "id.diko.kasir",
+  "appName": "Diko POS",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#FAFAF8"
+  }
+}

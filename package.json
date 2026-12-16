@@ -9,6 +9,8 @@
     "build:core": "pnpm --filter @kasir-pintar/core build",
     "build:kasir": "pnpm --filter @kasir-pintar/kasir build",
     "build:backoffice": "pnpm --filter @kasir-pintar/backoffice build",
+    "android:sync": "pnpm --filter @kasir-pintar/kasir cap:sync",
+    "android:open": "pnpm --filter @kasir-pintar/kasir cap:open",
     "test": "pnpm -r test",
     "test:core": "pnpm --filter @kasir-pintar/core test",
     "lint": "pnpm -r lint",

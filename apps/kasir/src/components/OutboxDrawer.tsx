@@ -76,7 +76,7 @@ export function OutboxDrawer({ onClose }: OutboxDrawerProps) {
     }
   };
 
-  const handleSyncNow = () => {
+  const handleSyncNow = async () => {
     if (effectiveOffline) {
       setFeedback({
         type: 'warn',
@@ -86,23 +86,30 @@ export function OutboxDrawer({ onClose }: OutboxDrawerProps) {
     }
 
     if (pendingItems.length === 0) {
-      setFeedback({ type: 'ok', text: 'Seluruh data lokal sudah tersinkron dengan server.' });
+      setFeedback({ type: 'ok', text: 'Seluruh data lokal sudah tersinkron dengan server Supabase.' });
       return;
     }
 
     setIsSyncing(true);
     setFeedback(null);
 
-    // Simulasikan pengiriman batch idempoten ke Edge Function /sync/push
-    setTimeout(() => {
-      const res = transactionService.flushOutbox();
-      setIsSyncing(false);
-      loadOutbox();
+    // Kirim batch idempoten nyata ke Supabase Postgres (ON CONFLICT DO NOTHING)
+    const res = await transactionService.flushOutboxAsync();
+    setIsSyncing(false);
+    loadOutbox();
+    if (res.lastError) {
+      setFeedback({
+        type: 'err',
+        text: `Sebagian data gagal kirim (${res.lastError}). Data tetap aman di Outbox lokal untuk retry.`,
+      });
+    } else {
       setFeedback({
         type: 'ok',
-        text: `${res.syncedCount} record outbox berhasil disinkronkan secara idempoten (ON CONFLICT DO NOTHING).`,
+        text: `${res.syncedCount} record outbox berhasil disinkronkan ke ${
+          res.cloudConnected ? 'Supabase Cloud' : 'server'
+        } secara idempoten (ON CONFLICT DO NOTHING).`,
       });
-    }, 650);
+    }
   };
 
   const handleSimulateFailure = () => {

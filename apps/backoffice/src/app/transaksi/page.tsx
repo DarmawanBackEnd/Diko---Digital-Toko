@@ -28,6 +28,7 @@ export default function TransaksiPage() {
   const [methodFilter, setMethodFilter] = useState<'all' | 'tunai' | 'qris'>('all');
   const [selectedTx, setSelectedTx] = useState<BackofficeTransaction | null>(null);
   const [toast, setToast] = useState('');
+  const [cloudLive, setCloudLive] = useState(false);
 
   const loadData = () => {
     setTransactions(backofficeTransactionService.getTransactions());
@@ -35,6 +36,21 @@ export default function TransaksiPage() {
 
   useEffect(() => {
     loadData();
+    const syncCloud = async () => {
+      const res = await backofficeTransactionService.fetchTransactionsFromSupabase();
+      setTransactions(res.transactions);
+      setCloudLive(res.connected);
+    };
+    void syncCloud();
+
+    const unsubscribe = backofficeTransactionService.subscribeToRealtime((info) => {
+      void syncCloud();
+      if (info.table === 'transaksi' && info.nomorStruk) {
+        setToast(`Live Sync Supabase: ${info.nomorStruk} diterima secara real-time!`);
+        setTimeout(() => setToast(''), 4500);
+      }
+    });
+    return () => unsubscribe();
   }, []);
 
   const filtered = useMemo(() => {
@@ -89,7 +105,27 @@ export default function TransaksiPage() {
 
       <main className="bo-main">
         <header className="bo-header">
-          <h1 className="bo-header-title">Daftar Transaksi</h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <h1 className="bo-header-title">Daftar Transaksi</h1>
+            {cloudLive && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  background: 'rgba(5, 150, 105, 0.1)',
+                  color: '#059669',
+                }}
+              >
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#059669' }} />
+                Supabase Live
+              </span>
+            )}
+          </div>
           <button
             type="button"
             className="bo-btn bo-btn-secondary"

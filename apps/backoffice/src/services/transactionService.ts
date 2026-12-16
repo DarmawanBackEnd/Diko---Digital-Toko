@@ -7,6 +7,24 @@ import {
   type MetodeBayar,
   type StatusTransaksi,
 } from '@kasir-pintar/core';
+import { getSupabaseClient, DEFAULT_MERCHANT_UUID, isSupabaseConfigured } from './supabaseClient';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveBackofficeMerchantUuid(): string {
+  if (typeof window === 'undefined') return DEFAULT_MERCHANT_UUID;
+  try {
+    const raw = localStorage.getItem('diko_merchant_profile_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      const id = parsed.id || parsed.merchantId || '';
+      if (UUID_REGEX.test(id)) return id;
+    }
+  } catch {
+    // fallback
+  }
+  return DEFAULT_MERCHANT_UUID;
+}
 
 export interface BackofficeTransaction {
   id: string; // UUIDv7 dari perangkat kasir
@@ -294,5 +312,175 @@ export const backofficeTransactionService = {
     } catch {
       return INITIAL_SHIFTS;
     }
+  },
+
+  isCloudEnabled(): boolean {
+    return isSupabaseConfigured();
+  },
+
+  // Tarik transaksi nyata dari Supabase Postgres + gabungkan dengan cache tanpa duplikasi (berdasarkan UUIDv7)
+  async fetchTransactionsFromSupabase(): Promise<{
+    transactions: BackofficeTransaction[];
+    cloudCount: number;
+    connected: boolean;
+  }> {
+    const supabase = getSupabaseClient();
+    const localList = this.getTransactions();
+    if (!supabase) {
+      return { transactions: localList, cloudCount: 0, connected: false };
+    }
+
+    const merchantId = resolveBackofficeMerchantUuid();
+    const { data, error } = await supabase
+      .from('transaksi')
+      .select(
+        'id, device_kode, shift_id, nomor_struk, kasir_nama, subtotal, diskon, total, metode_bayar, dibayar, kembalian, status, waktu_client, waktu_server, transaksi_item(produk_id, varian_id, nama_produk, harga_satuan, qty, diskon, catatan)'
+      )
+      .eq('merchant_id', merchantId)
+      .order('waktu_client', { ascending: false })
+      .limit(100);
+
+    if (error || !data) {
+      return { transactions: localList, cloudCount: 0, connected: false };
+    }
+
+    interface SupabaseTxRow {
+      id: string;
+      device_kode: string;
+      shift_id: string | null;
+      nomor_struk: string;
+      kasir_nama: string;
+      subtotal: number;
+      diskon: number;
+      total: number;
+      metode_bayar: string;
+      dibayar: number;
+      kembalian: number;
+      status: string;
+      waktu_client: string;
+      waktu_server: string;
+      transaksi_item?: Array<{
+        produk_id: string;
+        varian_id: string | null;
+        nama_produk: string;
+        harga_satuan: number;
+        qty: number;
+        diskon: number;
+        catatan: string | null;
+      }>;
+    }
+
+    const cloudTx: BackofficeTransaction[] = (data as unknown as SupabaseTxRow[]).map((row) => ({
+      id: row.id,
+      device_kode: row.device_kode || 'D1',
+      shift_id: row.shift_id || 'shift-cloud',
+      nomor_struk: row.nomor_struk,
+      kasir_nama: row.kasir_nama,
+      items: (row.transaksi_item || []).map((it) => ({
+        produk_id: it.produk_id,
+        varian_id: it.varian_id,
+        nama_produk: it.nama_produk,
+        harga_satuan: Number(it.harga_satuan),
+        qty: Number(it.qty),
+        diskon: Number(it.diskon || 0),
+        catatan: it.catatan || undefined,
+      })),
+      subtotal: Number(row.subtotal),
+      diskon_transaksi: Number(row.diskon || 0),
+      total: Number(row.total),
+      metode_bayar: (row.metode_bayar === 'qris' ? 'qris' : 'tunai') as MetodeBayar,
+      dibayar: Number(row.dibayar),
+      kembalian: Number(row.kembalian || 0),
+      status: (row.status === 'void' ? 'void' : 'selesai') as StatusTransaksi,
+      waktu_client: row.waktu_client,
+      waktu_server: row.waktu_server || row.waktu_client,
+      sync_status: 'synced',
+    }));
+
+    // Gabungkan data cloud (prioritas utama) dengan data awal agar dashboard tetap kaya saat baru mulai
+    const cloudIds = new Set(cloudTx.map((t) => t.id));
+    const merged = [...cloudTx, ...localList.filter((t) => !cloudIds.has(t.id))];
+    merged.sort((a, b) => new Date(b.waktu_client).getTime() - new Date(a.waktu_client).getTime());
+
+    if (isBrowser()) {
+      localStorage.setItem(STORAGE_KEY_BO_TRANSACTIONS, JSON.stringify(merged));
+    }
+
+    return { transactions: merged, cloudCount: cloudTx.length, connected: true };
+  },
+
+  // Tarik riwayat audit shift dari Supabase
+  async fetchShiftsFromSupabase(): Promise<BackofficeShiftRecord[]> {
+    const supabase = getSupabaseClient();
+    const localShifts = this.getShifts();
+    if (!supabase) return localShifts;
+
+    const merchantId = resolveBackofficeMerchantUuid();
+    const { data, error } = await supabase
+      .from('shift')
+      .select(
+        'id, kasir_nama, device_kode, dibuka_pada, ditutup_pada, kas_awal, total_tunai, total_qris, total_transaksi, kas_ekspektasi, kas_akhir, selisih'
+      )
+      .eq('merchant_id', merchantId)
+      .order('dibuka_pada', { ascending: false })
+      .limit(50);
+
+    if (error || !data) return localShifts;
+
+    const cloudShifts: BackofficeShiftRecord[] = data.map((row) => ({
+      id: String(row.id),
+      kasir_nama: String(row.kasir_nama),
+      device_kode: String(row.device_kode || 'D1'),
+      dibuka_pada: String(row.dibuka_pada),
+      ditutup_pada: String(row.ditutup_pada || row.dibuka_pada),
+      kas_awal: Number(row.kas_awal || 0),
+      total_tunai: Number(row.total_tunai || 0),
+      total_qris: Number(row.total_qris || 0),
+      total_ekspektasi: Number(row.kas_ekspektasi || 0),
+      kas_akhir: Number(row.kas_akhir || 0),
+      selisih: Number(row.selisih || 0),
+      jumlah_transaksi: Number(row.total_transaksi || 0),
+    }));
+
+    const cloudIds = new Set(cloudShifts.map((s) => s.id));
+    const merged = [...cloudShifts, ...localShifts.filter((s) => !cloudIds.has(s.id))];
+    if (isBrowser()) {
+      localStorage.setItem(STORAGE_KEY_BO_SHIFTS, JSON.stringify(merged));
+    }
+    return merged;
+  },
+
+  // Dengarkan perubahan Realtime (transaksi & shift masuk langsung dari tablet kasir)
+  subscribeToRealtime(onIncoming: (eventInfo: { table: string; nomorStruk?: string; total?: number }) => void): () => void {
+    const supabase = getSupabaseClient();
+    if (!supabase) return () => {};
+
+    const merchantId = resolveBackofficeMerchantUuid();
+    const channel = supabase
+      .channel(`diko-bo-live-${merchantId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'transaksi', filter: `merchant_id=eq.${merchantId}` },
+        (payload) => {
+          const rec = (payload.new || {}) as Record<string, unknown>;
+          onIncoming({
+            table: 'transaksi',
+            nomorStruk: typeof rec.nomor_struk === 'string' ? rec.nomor_struk : undefined,
+            total: typeof rec.total === 'number' ? rec.total : undefined,
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'shift', filter: `merchant_id=eq.${merchantId}` },
+        () => {
+          onIncoming({ table: 'shift' });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   },
 };

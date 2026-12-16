@@ -92,12 +92,13 @@ export function PaymentModal({ total, onClose, onSuccess }: PaymentModalProps) {
 
     recordTransaction(result.total, metodeBayar);
 
-    // Worker background non-blocking: jika online, kirim outbox secara asinkron
+    // Worker background non-blocking: jika online, kirim outbox ke Supabase secara asinkron (Rule 2.2)
     if (!transactionService.isOfflineMode()) {
       setTimeout(() => {
-        transactionService.flushOutbox();
-        refreshSyncStatus();
-      }, 700);
+        void transactionService.flushOutboxAsync().then(() => {
+          refreshSyncStatus();
+        });
+      }, 350);
     }
 
     const receiptData: ReceiptData = {

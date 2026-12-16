@@ -18,12 +18,14 @@ export interface Device {
   last_sync_at: string | null;
 }
 
+export type PeranPengguna = 'owner' | 'manager' | 'kasir';
+
 export interface Pengguna {
   id: string;
   merchant_id: string;
   nama: string;
   pin_hash: string;
-  peran: 'owner' | 'kasir';
+  peran: PeranPengguna;
   aktif: boolean;
 }
 

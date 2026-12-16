@@ -17,6 +17,7 @@ import {
   Trash2,
   Clock,
   User,
+  Users,
   LogOut,
   CheckCircle2,
   AlertTriangle,
@@ -33,7 +34,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { formatRupiah, type ItemKeranjang } from '@kasir-pintar/core';
-import { useAuthStore } from '../stores/authStore';
+import { useAuthStore, getRolePermissions } from '../stores/authStore';
 import { useCartStore } from '../stores/cartStore';
 import { useShiftStore } from '../stores/shiftStore';
 import { PaymentModal } from '../components/PaymentModal';
@@ -127,7 +128,7 @@ export function CashierPage() {
 
   const currentUser = useAuthStore((state) => state.currentUser);
   const logout = useAuthStore((state) => state.logout);
-  const isOwner = currentUser?.peran === 'owner';
+  const perms = getRolePermissions(currentUser?.peran);
 
   const isShiftOpen = useShiftStore((state) => state.isShiftOpen);
   const syncStatus = useShiftStore((state) => state.syncStatus);
@@ -135,13 +136,20 @@ export function CashierPage() {
   const isOfflineMode = useShiftStore((state) => state.isOfflineMode);
   const refreshSyncStatus = useShiftStore((state) => state.refreshSyncStatus);
 
-  // Deteksi perubahan jaringan nyata & auto-flush outbox saat kembali online
+  // Deteksi perubahan jaringan nyata & auto-flush outbox ke Supabase saat online (background non-blocking)
   useEffect(() => {
     refreshSyncStatus();
-    const handleOnline = () => {
-      if (!transactionService.isSimulatedOffline()) {
-        transactionService.flushOutbox();
+    const runBackgroundSync = () => {
+      if (!transactionService.isOfflineMode() && transactionService.getPendingOutbox().length > 0) {
+        void transactionService.flushOutboxAsync().then(() => {
+          refreshSyncStatus();
+        });
       }
+    };
+    runBackgroundSync();
+    const interval = setInterval(runBackgroundSync, 15000);
+    const handleOnline = () => {
+      runBackgroundSync();
       refreshSyncStatus();
     };
     const handleOffline = () => {
@@ -150,6 +158,7 @@ export function CashierPage() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
+      clearInterval(interval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -391,38 +400,50 @@ export function CashierPage() {
             <Clock size={22} />
           </button>
 
-          {isOwner && (
-            <>
-              <button
-                type="button"
-                className="sidebar-btn"
-                title="Laporan Penjualan & Audit Shift"
-                onClick={() => navigate('/laporan')}
-                aria-label="Laporan Penjualan"
-              >
-                <BarChart3 size={22} />
-              </button>
+          <button
+            type="button"
+            className="sidebar-btn"
+            title={perms.canAdjustStockAndWarehouse ? 'Gudang & Stok Ledger' : 'Stok Masuk & Cek Stok'}
+            onClick={() => navigate('/warehouse')}
+            aria-label="Gudang & Stok"
+          >
+            <Package size={22} />
+          </button>
 
-              <button
-                type="button"
-                className="sidebar-btn"
-                title="Kelola Menu & Produk"
-                onClick={() => navigate('/produk')}
-                aria-label="Kelola Menu"
-              >
-                <UtensilsCrossed size={22} />
-              </button>
+          {perms.canManageMenu && (
+            <button
+              type="button"
+              className="sidebar-btn"
+              title="Kelola Menu & Produk"
+              onClick={() => navigate('/produk')}
+              aria-label="Kelola Menu"
+            >
+              <UtensilsCrossed size={22} />
+            </button>
+          )}
 
-              <button
-                type="button"
-                className="sidebar-btn"
-                title="Gudang & Stok Ledger"
-                onClick={() => navigate('/warehouse')}
-                aria-label="Gudang & Stok"
-              >
-                <Package size={22} />
-              </button>
-            </>
+          {perms.canViewReports && (
+            <button
+              type="button"
+              className="sidebar-btn"
+              title="Laporan Penjualan & Audit Shift"
+              onClick={() => navigate('/laporan')}
+              aria-label="Laporan Penjualan"
+            >
+              <BarChart3 size={22} />
+            </button>
+          )}
+
+          {perms.canManageStaff && (
+            <button
+              type="button"
+              className="sidebar-btn"
+              title="Kelola Staf & Akses PIN (3 Peran)"
+              onClick={() => navigate('/staf')}
+              aria-label="Kelola Staf & PIN"
+            >
+              <Users size={22} />
+            </button>
           )}
         </aside>
 
@@ -550,7 +571,7 @@ export function CashierPage() {
                   <div className="profile-dropdown-header">
                     <div className="profile-dropdown-user">{currentUser?.nama || 'Kasir'}</div>
                     <div className="profile-dropdown-role">
-                      <span>{currentUser?.peran === 'owner' ? 'Owner / Admin' : 'Kasir Toko'}</span>
+                      <span>{perms.roleLabel}</span>
                       <span>•</span>
                       <span style={{ color: isShiftOpen ? 'var(--color-success)' : 'var(--color-destructive)', fontWeight: 600 }}>
                         {isShiftOpen ? 'Shift Aktif' : 'Shift Tutup'}
@@ -584,47 +605,62 @@ export function CashierPage() {
                     <span>Riwayat Transaksi</span>
                   </button>
 
-                  {isOwner && (
-                    <>
-                      <button
-                        type="button"
-                        className="profile-dropdown-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setShowProfileMenu(false);
-                          navigate('/laporan');
-                        }}
-                      >
-                        <BarChart3 size={16} />
-                        <span>Laporan & Audit Shift</span>
-                      </button>
+                  <button
+                    type="button"
+                    className="profile-dropdown-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      navigate('/warehouse');
+                    }}
+                  >
+                    <Package size={16} />
+                    <span>{perms.canAdjustStockAndWarehouse ? 'Gudang & Stok Ledger' : 'Catat Stok Masuk'}</span>
+                  </button>
 
-                      <button
-                        type="button"
-                        className="profile-dropdown-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setShowProfileMenu(false);
-                          navigate('/produk');
-                        }}
-                      >
-                        <UtensilsCrossed size={16} />
-                        <span>Kelola Menu & Produk</span>
-                      </button>
+                  {perms.canManageMenu && (
+                    <button
+                      type="button"
+                      className="profile-dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        navigate('/produk');
+                      }}
+                    >
+                      <UtensilsCrossed size={16} />
+                      <span>Kelola Menu & Produk</span>
+                    </button>
+                  )}
 
-                      <button
-                        type="button"
-                        className="profile-dropdown-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setShowProfileMenu(false);
-                          navigate('/warehouse');
-                        }}
-                      >
-                        <Package size={16} />
-                        <span>Gudang & Stok Ledger</span>
-                      </button>
-                    </>
+                  {perms.canViewReports && (
+                    <button
+                      type="button"
+                      className="profile-dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        navigate('/laporan');
+                      }}
+                    >
+                      <BarChart3 size={16} />
+                      <span>Laporan &amp; Audit Shift</span>
+                    </button>
+                  )}
+
+                  {perms.canManageStaff && (
+                    <button
+                      type="button"
+                      className="profile-dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        navigate('/staf');
+                      }}
+                    >
+                      <Users size={16} />
+                      <span>Kelola Staf &amp; Akses PIN</span>
+                    </button>
                   )}
 
                   <div style={{ height: 1, background: 'var(--color-border)', margin: '4px 0' }} />

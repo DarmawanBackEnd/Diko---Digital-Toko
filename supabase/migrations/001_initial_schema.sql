@@ -26,7 +26,7 @@ create table pengguna (
   merchant_id   uuid not null references merchant(id),
   nama          text not null,
   pin_hash      text not null,
-  peran         text not null,              -- 'owner' | 'kasir'
+  peran         text not null,              -- 'owner' | 'manager' | 'kasir'
   aktif         boolean not null default true
 );
 

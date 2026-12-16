@@ -30,6 +30,21 @@ export default function LaporanPage() {
   useEffect(() => {
     setTransactions(backofficeTransactionService.getTransactions());
     setShifts(backofficeTransactionService.getShifts());
+
+    const syncCloud = async () => {
+      const [txRes, shiftRes] = await Promise.all([
+        backofficeTransactionService.fetchTransactionsFromSupabase(),
+        backofficeTransactionService.fetchShiftsFromSupabase(),
+      ]);
+      setTransactions(txRes.transactions);
+      setShifts(shiftRes);
+    };
+    void syncCloud();
+
+    const unsubscribe = backofficeTransactionService.subscribeToRealtime(() => {
+      void syncCloud();
+    });
+    return () => unsubscribe();
   }, []);
 
   const report = useMemo(() => {

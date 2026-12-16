@@ -30,6 +30,7 @@ export default function DashboardPage() {
   const [activeProductCount, setActiveProductCount] = useState<number>(0);
   const [lowStockCount, setLowStockCount] = useState<number>(0);
   const [syncNotice, setSyncNotice] = useState<string>('');
+  const [cloudLive, setCloudLive] = useState<boolean>(false);
 
   const loadDashboard = () => {
     setTransactions(backofficeTransactionService.getTransactions());
@@ -40,6 +41,22 @@ export default function DashboardPage() {
 
   useEffect(() => {
     loadDashboard();
+    const syncCloud = async () => {
+      const res = await backofficeTransactionService.fetchTransactionsFromSupabase();
+      setTransactions(res.transactions);
+      setCloudLive(res.connected);
+    };
+    void syncCloud();
+
+    const unsubscribe = backofficeTransactionService.subscribeToRealtime((info) => {
+      void syncCloud();
+      if (info.table === 'transaksi' && info.nomorStruk) {
+        const nom = info.total ? ` (${formatRupiahFull(info.total)})` : '';
+        setSyncNotice(`Live Sync Supabase: Transaksi ${info.nomorStruk}${nom} baru masuk dari Kasir!`);
+        setTimeout(() => setSyncNotice(''), 5000);
+      }
+    });
+    return () => unsubscribe();
   }, []);
 
   const stats = useMemo(() => {
@@ -81,8 +98,26 @@ export default function DashboardPage() {
 
       <main className="bo-main">
         <header className="bo-header">
-          <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <h1 className="bo-header-title">Dashboard Pemilik</h1>
+            {cloudLive && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  background: 'rgba(5, 150, 105, 0.1)',
+                  color: '#059669',
+                }}
+              >
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#059669' }} />
+                Supabase Live
+              </span>
+            )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <button

@@ -5,6 +5,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { AdminNavbar } from '../components/AdminNavbar';
 import { warehouseService, Gudang, PergerakanStokRecord, StokProdukRingkasan } from '../services/warehouseService';
+import { useAuthStore, getRolePermissions } from '../stores/authStore';
 import { formatRupiahFull } from '@kasir-pintar/core';
 import {
   Boxes,
@@ -19,9 +20,14 @@ import {
   CheckCircle2,
   X,
   Search,
+  ShieldCheck,
 } from 'lucide-react';
 
 export function WarehousePage() {
+  const currentUser = useAuthStore((state) => state.currentUser);
+  const perms = getRolePermissions(currentUser?.peran);
+  const actorLabel = currentUser ? `${currentUser.nama} (${perms.roleBadge})` : 'Kasir';
+
   const [activeTab, setActiveTab] = useState<'inventory' | 'warehouses' | 'ledger'>('inventory');
 
   const [warehouses, setWarehouses] = useState<Gudang[]>([]);
@@ -199,6 +205,7 @@ export function WarehousePage() {
       qty: restockQty,
       nomor_referensi: restockRef,
       catatan: restockCatatan,
+      dicatat_oleh: actorLabel,
     });
 
     showToast(`Stok masuk berhasil dicatat (+${restockQty} unit)!`);
@@ -232,6 +239,7 @@ export function WarehousePage() {
       gudang_id: opnameWarehouseId,
       stok_fisik: Number(opnameFisik),
       alasan: opnameAlasan,
+      dicatat_oleh: actorLabel,
     });
 
     showToast('Penyesuaian stok opname berhasil dicatat di ledger!');
@@ -282,15 +290,17 @@ export function WarehousePage() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <button
-              type="button"
-              className="bo-btn bo-btn-secondary"
-              onClick={() => handleOpenOpname()}
-              style={{ background: 'var(--color-kertas)', border: '1px solid var(--color-garis)' }}
-            >
-              <Sliders size={16} />
-              <span>Penyesuaian (Opname)</span>
-            </button>
+            {perms.canAdjustStockAndWarehouse && (
+              <button
+                type="button"
+                className="bo-btn bo-btn-secondary"
+                onClick={() => handleOpenOpname()}
+                style={{ background: 'var(--color-kertas)', border: '1px solid var(--color-garis)' }}
+              >
+                <Sliders size={16} />
+                <span>Penyesuaian (Opname)</span>
+              </button>
+            )}
             <button
               type="button"
               className="bo-btn bo-btn-primary"
@@ -302,6 +312,30 @@ export function WarehousePage() {
             </button>
           </div>
         </div>
+
+        {/* Info Hak Akses Operasional untuk Kasir */}
+        {!perms.canAdjustStockAndWarehouse && (
+          <div
+            style={{
+              marginBottom: 16,
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'var(--color-enamel-50)',
+              border: '1px solid var(--color-enamel-100)',
+              color: 'var(--color-enamel-900)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 12.5,
+              fontWeight: 500,
+            }}
+          >
+            <ShieldCheck size={16} color="var(--color-enamel-600)" />
+            <span>
+              <strong>Mode Akses Kasir:</strong> Anda dapat melihat stok & mencatat barang masuk (restock). Setiap input tercatat atas nama <strong>{actorLabel}</strong>. Stok opname & kelola gudang dikunci untuk Kepala Toko / Owner.
+            </span>
+          </div>
+        )}
 
         {/* 4 Stat Cards */}
         <div className="bo-stats-grid">
@@ -362,14 +396,16 @@ export function WarehousePage() {
             <Boxes size={16} />
             <span>Ringkasan Stok Produk</span>
           </button>
-          <button
-            type="button"
-            className={`bo-tab ${activeTab === 'warehouses' ? 'active' : ''}`}
-            onClick={() => setActiveTab('warehouses')}
-          >
-            <Building2 size={16} />
-            <span>Master Gudang ({warehouses.length})</span>
-          </button>
+          {perms.canAdjustStockAndWarehouse && (
+            <button
+              type="button"
+              className={`bo-tab ${activeTab === 'warehouses' ? 'active' : ''}`}
+              onClick={() => setActiveTab('warehouses')}
+            >
+              <Building2 size={16} />
+              <span>Master Gudang ({warehouses.length})</span>
+            </button>
+          )}
           <button
             type="button"
             className={`bo-tab ${activeTab === 'ledger' ? 'active' : ''}`}

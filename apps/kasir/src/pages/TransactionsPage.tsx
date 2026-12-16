@@ -21,9 +21,9 @@ import { formatRupiahFull } from '@kasir-pintar/core';
 import { AdminNavbar } from '../components/AdminNavbar';
 import { ReceiptModal, type ReceiptData } from '../components/ReceiptModal';
 import { transactionService, type StoredTransaction } from '../services/transactionService';
+import { kasirStaffService } from '../services/staffService';
 import { useShiftStore } from '../stores/shiftStore';
 
-const OWNER_PIN = '5678';
 const VOID_REASONS = [
   'Salah input menu / qty',
   'Pelanggan membatalkan pesanan',
@@ -127,15 +127,16 @@ export function TransactionsPage() {
       setVoidError('Masukkan alasan pembatalan transaksi untuk catatan audit.');
       return;
     }
-    if (ownerPinInput !== OWNER_PIN) {
-      setVoidError('PIN Owner salah. Otorisasi Void memerlukan PIN Budi (5678).');
+    const verifiedOwner = kasirStaffService.verifyOwnerPin(ownerPinInput);
+    if (!verifiedOwner) {
+      setVoidError('PIN Owner salah. Otorisasi Void memerlukan PIN akun Owner aktif.');
       return;
     }
 
     const res = transactionService.voidTransaction({
       id: voidTarget.id,
       alasan: voidReason.trim(),
-      oleh: 'Budi (Owner)',
+      oleh: `${verifiedOwner.nama} (Owner)`,
     });
 
     setVoidTarget(null);

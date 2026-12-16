@@ -289,6 +289,7 @@ export const warehouseService = {
     qty: number;
     nomor_referensi?: string;
     catatan?: string;
+    dicatat_oleh?: string;
   }): PergerakanStokRecord {
     const products = catalogService.getProducts();
     const warehouses = this.getGudang();
@@ -296,6 +297,7 @@ export const warehouseService = {
     const warehouse = warehouses.find((g) => g.id === data.gudang_id);
 
     const now = new Date().toISOString();
+    const pelakuPrefix = data.dicatat_oleh ? `[Oleh: ${data.dicatat_oleh}] ` : '';
     const newEntry: PergerakanStokRecord = {
       id: generateId(),
       merchant_id: DEFAULT_MERCHANT_ID,
@@ -308,7 +310,7 @@ export const warehouseService = {
       tipe: 'awal', // Stok masuk
       ref_id: null,
       nomor_referensi: data.nomor_referensi || `RCV-${Date.now().toString().slice(-6)}`,
-      catatan: data.catatan || 'Penerimaan stok masuk (Restock)',
+      catatan: `${pelakuPrefix}${data.catatan?.trim() || 'Penerimaan stok masuk (Restock)'}`,
       waktu_client: now,
       waktu_server: now,
     };
@@ -329,6 +331,7 @@ export const warehouseService = {
     gudang_id: string;
     stok_fisik: number;
     alasan: string;
+    dicatat_oleh?: string;
   }): PergerakanStokRecord {
     const products = catalogService.getProducts();
     const warehouses = this.getGudang();
@@ -343,6 +346,7 @@ export const warehouseService = {
 
     const delta = Number(data.stok_fisik) - currentRecorded;
     const now = new Date().toISOString();
+    const pelakuPrefix = data.dicatat_oleh ? `[Oleh: ${data.dicatat_oleh}] ` : '';
 
     const newEntry: PergerakanStokRecord = {
       id: generateId(),
@@ -356,7 +360,7 @@ export const warehouseService = {
       tipe: 'penyesuaian',
       ref_id: null,
       nomor_referensi: `OPN-${Date.now().toString().slice(-6)}`,
-      catatan: `Penyesuaian Opname: Fisik ${data.stok_fisik} vs Sistem ${currentRecorded}. Alasan: ${data.alasan}`,
+      catatan: `${pelakuPrefix}Penyesuaian Opname: Fisik ${data.stok_fisik} vs Sistem ${currentRecorded}. Alasan: ${data.alasan}`,
       waktu_client: now,
       waktu_server: now,
     };

@@ -1,5 +1,5 @@
 // Komponen Navigasi Header untuk Halaman Manajemen, Transaksi & Laporan di Kasir SPA
-// Menerapkan kontrol akses peran: Kasir (POS & Riwayat) vs Owner (Menu, Gudang, Laporan)
+// Menerapkan kontrol akses 3 peran: Kasir, Kepala Toko (Manager), dan Owner
 
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
@@ -10,24 +10,33 @@ import {
   User,
   Receipt,
   BarChart3,
+  Users,
   LogOut,
 } from 'lucide-react';
-import { useAuthStore } from '../stores/authStore';
+import { useAuthStore, getRolePermissions } from '../stores/authStore';
 
 export function AdminNavbar({ title }: { title: string }) {
   const navigate = useNavigate();
   const location = useLocation();
   const currentUser = useAuthStore((state) => state.currentUser);
   const logout = useAuthStore((state) => state.logout);
-  const isOwner = currentUser?.peran === 'owner';
+  const perms = getRolePermissions(currentUser?.peran);
 
   const navTabs = [
-    { path: '/', label: 'Kasir POS', icon: ShoppingCart, ownerOnly: false },
-    { path: '/transaksi', label: 'Transaksi', icon: Receipt, ownerOnly: false },
-    { path: '/laporan', label: 'Laporan', icon: BarChart3, ownerOnly: true },
-    { path: '/produk', label: 'Kelola Menu', icon: UtensilsCrossed, ownerOnly: true },
-    { path: '/warehouse', label: 'Gudang & Stok', icon: Package, ownerOnly: true },
-  ].filter((tab) => !tab.ownerOnly || isOwner);
+    { path: '/', label: 'Kasir POS', icon: ShoppingCart, visible: true },
+    { path: '/transaksi', label: 'Transaksi', icon: Receipt, visible: true },
+    { path: '/warehouse', label: perms.canAdjustStockAndWarehouse ? 'Gudang & Stok' : 'Stok Masuk', icon: Package, visible: perms.canAccessWarehouse },
+    { path: '/produk', label: 'Kelola Menu', icon: UtensilsCrossed, visible: perms.canManageMenu },
+    { path: '/laporan', label: 'Laporan', icon: BarChart3, visible: perms.canViewReports },
+    { path: '/staf', label: 'Staf & PIN', icon: Users, visible: perms.canManageStaff },
+  ].filter((tab) => tab.visible);
+
+  const badgeColors =
+    currentUser?.peran === 'owner'
+      ? { bg: 'var(--color-enamel-900)', text: '#FFFFFF' }
+      : currentUser?.peran === 'manager'
+      ? { bg: 'var(--color-enamel-600)', text: '#FFFFFF' }
+      : { bg: 'var(--color-latar-2)', text: 'var(--color-teks-2)' };
 
   return (
     <header
@@ -48,7 +57,6 @@ export function AdminNavbar({ title }: { title: string }) {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-        {/* Tombol Cepat Kembali ke Layar Kasir */}
         <button
           type="button"
           onClick={() => navigate('/')}
@@ -178,14 +186,14 @@ export function AdminNavbar({ title }: { title: string }) {
             style={{
               fontSize: 10,
               fontWeight: 700,
-              padding: '1px 6px',
+              padding: '2px 7px',
               borderRadius: 999,
-              background: isOwner ? 'var(--color-enamel-600)' : 'var(--color-latar-2)',
-              color: isOwner ? '#FFFFFF' : 'var(--color-teks-2)',
+              background: badgeColors.bg,
+              color: badgeColors.text,
               textTransform: 'uppercase',
             }}
           >
-            {isOwner ? 'Owner' : 'Kasir'}
+            {perms.roleBadge}
           </span>
         </div>
 

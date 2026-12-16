@@ -12,6 +12,39 @@ import {
   type StatusTransaksi,
 } from '@kasir-pintar/core';
 import { warehouseService } from './warehouseService';
+import { getSupabaseClient, DEFAULT_MERCHANT_UUID } from './supabaseClient';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveMerchantUuid(): string {
+  if (typeof window === 'undefined') return DEFAULT_MERCHANT_UUID;
+  try {
+    const raw = localStorage.getItem('diko_merchant_profile_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      const candidate = parsed.merchantId || parsed.id || '';
+      if (UUID_REGEX.test(candidate)) return candidate;
+    }
+  } catch {
+    // fallback ke default UUID
+  }
+  return DEFAULT_MERCHANT_UUID;
+}
+
+function resolveDeviceCode(): string {
+  if (typeof window === 'undefined') return DEVICE_CODE;
+  try {
+    const raw = localStorage.getItem('diko_merchant_profile_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      const code = parsed.kodePerangkat || parsed.kode_perangkat;
+      if (code) return code;
+    }
+  } catch {
+    // fallback
+  }
+  return DEVICE_CODE;
+}
 
 export interface StoredTransaction {
   id: string; // UUIDv7 client
@@ -269,12 +302,13 @@ export const transactionService = {
 
   // === COUNTER NOMOR STRUK LOKAL (Rule 2.6: D1-000001) ===
   getNextReceiptNumber(): string {
-    if (!isBrowser()) return `${DEVICE_CODE}-000005`;
+    const devCode = resolveDeviceCode();
+    if (!isBrowser()) return `${devCode}-000005`;
     const raw = localStorage.getItem(STORAGE_KEY_COUNTER);
     const current = raw ? parseInt(raw, 10) : INITIAL_TRANSACTIONS.length;
     const next = (Number.isNaN(current) ? INITIAL_TRANSACTIONS.length : current) + 1;
     localStorage.setItem(STORAGE_KEY_COUNTER, String(next));
-    return `${DEVICE_CODE}-${String(next).padStart(6, '0')}`;
+    return `${devCode}-${String(next).padStart(6, '0')}`;
   },
 
   // === TRANSAKSI ===
@@ -401,14 +435,13 @@ export const transactionService = {
     }
 
     const now = new Date().toISOString();
-    const isOffline = this.isOfflineMode();
     const updatedTxItem: StoredTransaction = {
       ...target,
       status: 'void',
       void_alasan: input.alasan.trim() || 'Dibatalkan oleh Owner',
       void_oleh: input.oleh,
       void_pada: now,
-      sync_status: isOffline ? 'pending' : 'synced',
+      sync_status: 'pending',
     };
 
     const updatedList = allTx.map((t) => (t.id === input.id ? updatedTxItem : t));
@@ -424,7 +457,7 @@ export const transactionService = {
       alasan: updatedTxItem.void_alasan || 'Void transaksi',
     });
 
-    // Catat ke outbox untuk audit server
+    // Catat ke outbox untuk audit server (akan dikirim oleh background worker)
     const voidOutbox: LocalOutboxItem = {
       id: generateId(),
       tabel: 'transaksi',
@@ -433,15 +466,20 @@ export const transactionService = {
       ringkasan: `Void oleh ${input.oleh} • ${updatedTxItem.void_alasan}`,
       nominal: -target.total,
       payload: JSON.stringify(updatedTxItem),
-      percobaan: isOffline ? 0 : 1,
+      percobaan: 0,
       error_terakhir: null,
       dibuat_pada: now,
-      terkirim_pada: isOffline ? null : now,
+      terkirim_pada: null,
     };
 
     const allOutbox = this.getOutbox();
     if (isBrowser()) {
       localStorage.setItem(STORAGE_KEY_OUTBOX, JSON.stringify([voidOutbox, ...allOutbox]));
+    }
+
+    // Trigger sync background non-blocking jika sedang online
+    if (!this.isOfflineMode()) {
+      void this.flushOutboxAsync();
     }
 
     return { transaction: updatedTxItem, restoredCount: restored.length };
@@ -470,7 +508,223 @@ export const transactionService = {
     return this.getOutbox().filter((item) => item.terkirim_pada === null && item.error_terakhir !== null);
   },
 
-  // Flush seluruh antrean outbox pending (idempoten berdasarkan UUIDv7)
+  // Background Worker Asinkron: kirim antrean Outbox nyata ke Supabase Postgres secara idempoten (Rule 2.2 & 2.3)
+  async flushOutboxAsync(): Promise<{
+    syncedCount: number;
+    remainingCount: number;
+    cloudConnected: boolean;
+    lastError?: string;
+  }> {
+    if (this.isOfflineMode()) {
+      const pending = this.getPendingOutbox();
+      return { syncedCount: 0, remainingCount: pending.length, cloudConnected: false };
+    }
+
+    const pendingItems = this.getPendingOutbox();
+    if (pendingItems.length === 0) {
+      return { syncedCount: 0, remainingCount: 0, cloudConnected: Boolean(getSupabaseClient()) };
+    }
+
+    const supabase = getSupabaseClient();
+    // Jika env Supabase belum diisi, fallback ke simulasi lokal agar demo tetap berjalan
+    if (!supabase) {
+      const fallback = this.flushOutbox();
+      return { ...fallback, cloudConnected: false };
+    }
+
+    const merchantId = resolveMerchantUuid();
+    const deviceCode = resolveDeviceCode();
+    const now = new Date().toISOString();
+
+    const succeededIds = new Set<string>();
+    const succeededTxIds = new Set<string>();
+    const succeededShiftIds = new Set<string>();
+    const failedErrors = new Map<string, string>();
+    const failedTxIds = new Set<string>();
+
+    // Urutkan dari yang paling lama dibuat (FIFO) agar kronologis
+    const chronological = [...pendingItems].reverse();
+
+    for (const item of chronological) {
+      try {
+        if (item.tabel === 'transaksi') {
+          const tx = JSON.parse(item.payload) as StoredTransaction;
+          const isVoid = tx.status === 'void';
+
+          const txRow = {
+            id: UUID_REGEX.test(tx.id) ? tx.id : generateId(),
+            merchant_id: merchantId,
+            device_kode: deviceCode,
+            shift_id: tx.shift_id || null,
+            kasir_nama: tx.kasir_nama,
+            nomor_struk: tx.nomor_struk,
+            subtotal: Math.round(tx.subtotal),
+            diskon: Math.round(tx.diskon_transaksi || 0),
+            total: Math.round(tx.total),
+            metode_bayar: tx.metode_bayar,
+            dibayar: Math.round(tx.dibayar),
+            kembalian: Math.round(tx.kembalian || 0),
+            tipe_pesanan: tx.tipe_pesanan || 'dine_in',
+            nomor_meja: tx.nomor_meja || null,
+            status: tx.status,
+            void_alasan: tx.void_alasan || null,
+            void_oleh: tx.void_oleh || null,
+            void_pada: tx.void_pada || null,
+            waktu_client: tx.waktu_client,
+          };
+
+          // Idempoten: untuk transaksi baru ON CONFLICT (id) DO NOTHING; untuk Void perbarui status audit
+          const { error: txErr } = await supabase
+            .from('transaksi')
+            .upsert(txRow, { onConflict: 'id', ignoreDuplicates: !isVoid });
+
+          if (txErr) throw new Error(txErr.message);
+
+          if (!isVoid && tx.items && tx.items.length > 0) {
+            const itemRows = tx.items.map((it) => ({
+              id: generateId(),
+              transaksi_id: txRow.id,
+              produk_id: it.produk_id,
+              varian_id: it.varian_id || null,
+              nama_produk: it.nama_produk,
+              harga_satuan: Math.round(it.harga_satuan),
+              qty: it.qty,
+              diskon: Math.round(it.diskon || 0),
+              catatan: it.catatan || null,
+              subtotal: Math.round(it.harga_satuan * it.qty - (it.diskon || 0) * it.qty),
+            }));
+
+            // Hanya sisipkan item jika transaksi belum punya item di server (mencegah duplikasi saat retry)
+            const { count: existingItemsCount } = await supabase
+              .from('transaksi_item')
+              .select('id', { count: 'exact', head: true })
+              .eq('transaksi_id', txRow.id);
+
+            if (!existingItemsCount || existingItemsCount === 0) {
+              const { error: itemsErr } = await supabase
+                .from('transaksi_item')
+                .upsert(itemRows, { onConflict: 'id', ignoreDuplicates: true });
+              if (itemsErr) throw new Error(itemsErr.message);
+            }
+          }
+
+          succeededIds.add(item.id);
+          succeededTxIds.add(item.record_id);
+        } else if (item.tabel === 'shift') {
+          const sh = JSON.parse(item.payload) as ClosedShiftRecord;
+          const shiftRow = {
+            id: UUID_REGEX.test(sh.id) ? sh.id : generateId(),
+            merchant_id: merchantId,
+            device_kode: sh.device_kode || deviceCode,
+            kasir_nama: sh.kasir_nama,
+            dibuka_pada: sh.dibuka_pada,
+            ditutup_pada: sh.ditutup_pada,
+            kas_awal: Math.round(sh.kas_awal),
+            total_tunai: Math.round(sh.total_tunai),
+            total_qris: Math.round(sh.total_qris),
+            total_transaksi: sh.jumlah_transaksi,
+            kas_ekspektasi: Math.round(sh.total_ekspektasi),
+            kas_akhir: Math.round(sh.kas_akhir),
+            selisih: Math.round(sh.selisih),
+          };
+          const { error: shErr } = await supabase
+            .from('shift')
+            .upsert(shiftRow, { onConflict: 'id', ignoreDuplicates: true });
+          if (shErr) throw new Error(shErr.message);
+
+          succeededIds.add(item.id);
+          succeededShiftIds.add(item.record_id);
+        } else if (item.tabel === 'pergerakan_stok') {
+          const moves = JSON.parse(item.payload) as Array<{
+            id: string;
+            produk_id: string;
+            produk_nama?: string;
+            gudang_id?: string;
+            qty: number;
+            tipe?: string;
+            nomor_referensi?: string;
+            catatan?: string;
+            waktu_client?: string;
+          }>;
+          const rows = (Array.isArray(moves) ? moves : []).map((m) => ({
+            id: UUID_REGEX.test(m.id) ? m.id : generateId(),
+            merchant_id: merchantId,
+            produk_id: m.produk_id,
+            produk_nama: m.produk_nama || null,
+            gudang_id: m.gudang_id || null,
+            qty: m.qty,
+            tipe: m.tipe && ['penjualan', 'masuk', 'penyesuaian', 'awal', 'void'].includes(m.tipe)
+              ? m.tipe
+              : 'penjualan',
+            nomor_referensi: m.nomor_referensi || item.nomor_referensi,
+            catatan: m.catatan || null,
+            waktu_client: m.waktu_client || item.dibuat_pada,
+          }));
+          if (rows.length > 0) {
+            const { error: mvErr } = await supabase
+              .from('pergerakan_stok')
+              .upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
+            if (mvErr) throw new Error(mvErr.message);
+          }
+          succeededIds.add(item.id);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal terhubung ke server Supabase';
+        failedErrors.set(item.id, msg);
+        if (item.tabel === 'transaksi') failedTxIds.add(item.record_id);
+      }
+    }
+
+    const updatedOutbox = this.getOutbox().map((item) => {
+      if (succeededIds.has(item.id)) {
+        return {
+          ...item,
+          percobaan: item.percobaan + 1,
+          error_terakhir: null,
+          terkirim_pada: now,
+        };
+      }
+      if (failedErrors.has(item.id)) {
+        return {
+          ...item,
+          percobaan: item.percobaan + 1,
+          error_terakhir: failedErrors.get(item.id) || 'Gagal kirim ke Supabase',
+        };
+      }
+      return item;
+    });
+
+    if (isBrowser()) {
+      localStorage.setItem(STORAGE_KEY_OUTBOX, JSON.stringify(updatedOutbox));
+
+      if (succeededTxIds.size > 0 || failedTxIds.size > 0) {
+        const updatedTx = this.getTransactions().map((tx) => {
+          if (succeededTxIds.has(tx.id)) return { ...tx, sync_status: 'synced' as const };
+          if (failedTxIds.has(tx.id)) return { ...tx, sync_status: 'failed' as const };
+          return tx;
+        });
+        localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(updatedTx));
+      }
+
+      if (succeededShiftIds.size > 0) {
+        const updatedShifts = this.getShiftHistory().map((sh) =>
+          succeededShiftIds.has(sh.id) ? { ...sh, sync_status: 'synced' as const } : sh
+        );
+        localStorage.setItem(STORAGE_KEY_SHIFTS, JSON.stringify(updatedShifts));
+      }
+    }
+
+    const remainingCount = updatedOutbox.filter((i) => i.terkirim_pada === null).length;
+    const firstError = failedErrors.size > 0 ? Array.from(failedErrors.values())[0] : undefined;
+    return {
+      syncedCount: succeededIds.size,
+      remainingCount,
+      cloudConnected: true,
+      lastError: firstError,
+    };
+  },
+
+  // Flush lokal sinkron (hanya dipakai sebagai fallback jika Supabase env belum dikonfigurasi)
   flushOutbox(): { syncedCount: number; remainingCount: number } {
     if (this.isOfflineMode()) {
       const pending = this.getPendingOutbox();
@@ -564,11 +818,11 @@ export const transactionService = {
 
   recordClosedShift(record: Omit<ClosedShiftRecord, 'device_kode' | 'sync_status'>): ClosedShiftRecord {
     const now = new Date().toISOString();
-    const isOffline = this.isOfflineMode();
+    const devCode = resolveDeviceCode();
     const fullRecord: ClosedShiftRecord = {
       ...record,
-      device_kode: DEVICE_CODE,
-      sync_status: isOffline ? 'pending' : 'synced',
+      device_kode: devCode,
+      sync_status: 'pending',
     };
 
     const existing = this.getShiftHistory();
@@ -577,7 +831,7 @@ export const transactionService = {
       localStorage.setItem(STORAGE_KEY_SHIFTS, JSON.stringify(updated));
     }
 
-    // Masukkan ke outbox
+    // Masukkan ke outbox (dikirim oleh background worker ke Supabase)
     const outboxEntry: LocalOutboxItem = {
       id: generateId(),
       tabel: 'shift',
@@ -586,15 +840,19 @@ export const transactionService = {
       ringkasan: `Tutup Shift ${fullRecord.kasir_nama} • Selisih Rp ${fullRecord.selisih.toLocaleString('id-ID')}`,
       nominal: fullRecord.kas_akhir,
       payload: JSON.stringify(fullRecord),
-      percobaan: isOffline ? 0 : 1,
+      percobaan: 0,
       error_terakhir: null,
       dibuat_pada: now,
-      terkirim_pada: isOffline ? null : now,
+      terkirim_pada: null,
     };
 
     const allOutbox = this.getOutbox();
     if (isBrowser()) {
       localStorage.setItem(STORAGE_KEY_OUTBOX, JSON.stringify([outboxEntry, ...allOutbox]));
+    }
+
+    if (!this.isOfflineMode()) {
+      void this.flushOutboxAsync();
     }
 
     return fullRecord;

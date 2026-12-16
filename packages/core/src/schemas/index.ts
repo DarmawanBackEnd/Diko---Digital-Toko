@@ -32,7 +32,7 @@ export const penggunaSchema = z.object({
   merchant_id: uuidSchema,
   nama: z.string().min(1),
   pin_hash: z.string().min(1),
-  peran: z.enum(['owner', 'kasir']),
+  peran: z.enum(['owner', 'manager', 'kasir']),
   aktif: z.boolean(),
 });
 
