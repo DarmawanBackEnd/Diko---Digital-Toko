@@ -4,6 +4,7 @@
 // Menggunakan icon murni dari lucide-react (Bebas Emoticon)
 
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
   X,
@@ -14,9 +15,15 @@ import {
   Layers,
   Copy,
   MessageCircle,
+  AlertTriangle,
+  FileText,
+  Download,
+  Settings2,
 } from 'lucide-react';
 import { formatRupiah } from '@kasir-pintar/core';
 import type { ItemKeranjang, MetodeBayar } from '@kasir-pintar/core';
+import { kasirStaffService } from '../services/staffService';
+import { printerService, downloadEscPosBin } from '../services/printerService';
 
 export interface ReceiptData {
   nomorStruk: string;
@@ -41,14 +48,24 @@ interface ReceiptModalProps {
 }
 
 export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalProps) {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'customer' | 'kitchen'>('customer');
   const [autoKitchen, setAutoKitchen] = useState<boolean>(() => {
     return localStorage.getItem('diko_auto_kitchen_ticket') === 'true';
   });
-  const [printingType, setPrintingType] = useState<'customer' | 'kitchen' | 'both' | null>(null);
-  const [printSuccessMsg, setPrintSuccessMsg] = useState<string | null>(null);
+  const [printingType, setPrintingType] = useState<'customer' | 'kitchen' | 'both' | 'pdf' | null>(null);
+  const [printFeedback, setPrintFeedback] = useState<{
+    kind: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
+  const printerStatus = printerService.getStatusSummary();
   const totalQty = data.items.reduce((sum, item) => sum + item.qty, 0);
+  const device = kasirStaffService.getDeviceProfile();
+  const storeTitle = device.namaToko.toUpperCase();
+  const storeSub = device.alamat || `${device.namaPerangkat} (${device.kodePerangkat})`;
+  const storePhone = device.telepon;
+  const storeFooter = device.footerStruk || 'Terima kasih telah berbelanja!';
 
   const handleToggleAutoKitchen = (enabled: boolean) => {
     setAutoKitchen(enabled);
@@ -58,8 +75,9 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
   const buildDigitalReceiptText = () => {
     const tipeLabel = data.tipePesanan === 'takeaway' ? 'TAKEAWAY' : 'DINE-IN';
     const lines = [
-      'DIKO - DIGITAL TOKO',
-      'Outlet Pusat — Jakarta',
+      storeTitle,
+      storeSub,
+      ...(storePhone ? [`Telp: ${storePhone}`] : []),
       '--------------------------------',
       `No   : ${data.nomorStruk}`,
       `Tgl  : ${data.waktu}`,
@@ -86,42 +104,96 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
       lines.push(`Kembali  : ${formatRupiah(data.kembalian)}`);
     }
     lines.push('--------------------------------');
-    lines.push('Terima kasih telah berbelanja di Diko!');
+    lines.push(storeFooter);
     return lines.join('\n');
   };
 
   const handleCopyReceipt = async () => {
     try {
       await navigator.clipboard.writeText(buildDigitalReceiptText());
-      setPrintSuccessMsg('Teks struk digital berhasil disalin ke clipboard');
-      setTimeout(() => setPrintSuccessMsg(null), 3000);
+      setPrintFeedback({
+        kind: 'success',
+        message: 'Teks struk digital berhasil disalin ke clipboard',
+      });
+      setTimeout(() => setPrintFeedback(null), 3500);
     } catch {
-      setPrintSuccessMsg('Gagal menyalin otomatis — izinkan akses clipboard browser');
-      setTimeout(() => setPrintSuccessMsg(null), 3000);
+      setPrintFeedback({
+        kind: 'error',
+        message: 'Gagal menyalin otomatis — izinkan akses clipboard browser',
+      });
+      setTimeout(() => setPrintFeedback(null), 3500);
     }
   };
 
   const handleSendWhatsApp = () => {
     const encoded = encodeURIComponent(buildDigitalReceiptText());
     window.open(`https://wa.me/?text=${encoded}`, '_blank', 'noopener,noreferrer');
-    setPrintSuccessMsg('Membuka WhatsApp untuk mengirim struk digital');
-    setTimeout(() => setPrintSuccessMsg(null), 3000);
+    setPrintFeedback({
+      kind: 'success',
+      message: 'Membuka WhatsApp untuk mengirim struk digital',
+    });
+    setTimeout(() => setPrintFeedback(null), 3500);
   };
 
   const handlePrint = (type: 'customer' | 'kitchen' | 'both') => {
     setPrintingType(type);
-    // Simulasi pengiriman data ESC/POS 58mm ke printer Bluetooth
+    const result = printerService.printReceipt(data, type);
     setTimeout(() => {
       setPrintingType(null);
-      if (type === 'customer') {
-        setPrintSuccessMsg('Struk Pelanggan berhasil dikirim ke printer (ESC/POS 58mm)');
-      } else if (type === 'kitchen') {
-        setPrintSuccessMsg('Tiket Dapur berhasil dikirim ke printer (ESC/POS 58mm)');
+      if (result.ok) {
+        const label =
+          type === 'customer'
+            ? 'Struk Pelanggan'
+            : type === 'kitchen'
+            ? 'Tiket Dapur'
+            : 'Struk Pelanggan & Tiket Dapur';
+        setPrintFeedback({
+          kind: 'success',
+          message: `${label} terkirim ke ${result.job.printerName} (${result.job.byteLength} bytes ESC/POS 58mm)`,
+        });
       } else {
-        setPrintSuccessMsg('Struk Pelanggan & Tiket Dapur berhasil dikirim ke printer (2 struk)');
+        setPrintFeedback({
+          kind: 'error',
+          message:
+            result.error ||
+            'Gagal mencetak struk. Transaksi tetap tersimpan aman — gunakan Cetak Ulang, Cetak PDF 58mm, atau Kirim WhatsApp.',
+        });
       }
-      setTimeout(() => setPrintSuccessMsg(null), 3000);
-    }, 800);
+    }, 180);
+  };
+
+  const handlePrintPdf = () => {
+    setPrintingType('pdf');
+    const result = printerService.printReceipt(data, activeTab, 'browser_pdf');
+    setTimeout(() => {
+      setPrintingType(null);
+      if (result.ok) {
+        setPrintFeedback({
+          kind: 'success',
+          message: `Membuka dialog Cetak / PDF 58mm (${result.job.byteLength} bytes)`,
+        });
+      } else {
+        setPrintFeedback({
+          kind: 'error',
+          message: result.error || 'Gagal membuka dialog Cetak PDF 58mm.',
+        });
+      }
+    }, 150);
+  };
+
+  const handleDownloadBin = () => {
+    const bytes = printerService.buildReceiptBytes(data, activeTab);
+    downloadEscPosBin(bytes, `diko-${data.nomorStruk}-${activeTab}.bin`);
+    setPrintFeedback({
+      kind: 'success',
+      message: `Raw ESC/POS (${bytes.byteLength} bytes) berhasil diunduh`,
+    });
+    setTimeout(() => setPrintFeedback(null), 3500);
+  };
+
+  const handleOpenPrinterSettings = () => {
+    onClose();
+    navigate('/printer');
   };
 
   return (
@@ -154,6 +226,76 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
 
         {/* Modal Body */}
         <div className="modal-body" style={{ padding: '16px 20px', maxHeight: '72vh', overflowY: 'auto' }}>
+          {/* Status Bar Printer Aktif */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '8px 12px',
+              borderRadius: 8,
+              marginBottom: 12,
+              background:
+                printerStatus.tone === 'ok'
+                  ? '#27272A'
+                  : printerStatus.tone === 'warning'
+                  ? 'rgba(160, 106, 27, 0.22)'
+                  : 'rgba(184, 80, 75, 0.22)',
+              border: `1px solid ${
+                printerStatus.tone === 'ok'
+                  ? '#3F3F46'
+                  : printerStatus.tone === 'warning'
+                  ? 'rgba(160, 106, 27, 0.55)'
+                  : 'rgba(184, 80, 75, 0.55)'
+              }`,
+              fontSize: 11.5,
+              color:
+                printerStatus.tone === 'ok'
+                  ? '#D4D4D8'
+                  : printerStatus.tone === 'warning'
+                  ? '#FCD34D'
+                  : '#FCA5A5',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+              {printerStatus.tone === 'ok' ? (
+                <Printer size={14} style={{ flexShrink: 0 }} />
+              ) : (
+                <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+              )}
+              <span
+                style={{
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                <strong>{printerStatus.label}</strong> • {printerStatus.detail}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleOpenPrinterSettings}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                background: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                borderRadius: 6,
+                color: '#F4F4F5',
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '4px 8px',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <Settings2 size={12} />
+              <span>Atur Printer</span>
+            </button>
+          </div>
           
           {/* Tab Selector: Struk Pelanggan vs Tiket Dapur */}
           <div
@@ -221,9 +363,9 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
                 /* === TAMPILAN 1: STRUK PELANGGAN === */
                 <>
                   <div className="receipt-header">
-                    <div className="receipt-brand">DIKO - DIGITAL TOKO</div>
-                    <div className="receipt-sub">Outlet Pusat — Jakarta</div>
-                    <div className="receipt-sub">Telp: 0812-3456-7890</div>
+                    <div className="receipt-brand">{storeTitle}</div>
+                    <div className="receipt-sub">{storeSub}</div>
+                    {storePhone && <div className="receipt-sub">Telp: {storePhone}</div>}
                   </div>
 
                   <div className="receipt-divider" />
@@ -307,7 +449,7 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
                   <div style={{ textAlign: 'center', marginTop: 8, fontSize: 11 }}>
                     <div style={{ fontWeight: 600 }}>TERIMA KASIH</div>
                     <div style={{ color: '#6B7280', fontSize: 10, marginTop: 2 }}>
-                      Sistem Kasir Pintar Diko (Offline-Ready)
+                      {storeFooter}
                     </div>
                   </div>
                 </>
@@ -439,25 +581,36 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
           </div>
 
           {/* Feedback print status */}
-          {printSuccessMsg && (
+          {printFeedback && (
             <div
+              role={printFeedback.kind === 'error' ? 'alert' : 'status'}
               style={{
                 marginTop: 12,
                 padding: '10px 14px',
-                background: 'rgba(5, 150, 105, 0.2)',
-                border: '1px solid var(--color-success)',
+                background:
+                  printFeedback.kind === 'success'
+                    ? 'rgba(5, 150, 105, 0.2)'
+                    : 'rgba(184, 80, 75, 0.22)',
+                border: `1px solid ${
+                  printFeedback.kind === 'success' ? 'var(--color-success)' : '#B8504B'
+                }`,
                 borderRadius: 8,
-                color: '#34D399',
+                color: printFeedback.kind === 'success' ? '#34D399' : '#FCA5A5',
                 fontSize: 12,
                 fontWeight: 600,
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
+                alignItems: 'flex-start',
+                justifyContent: 'flex-start',
                 gap: 8,
+                lineHeight: 1.4,
               }}
             >
-              <CheckCircle2 size={16} />
-              <span>{printSuccessMsg}</span>
+              {printFeedback.kind === 'success' ? (
+                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+              ) : (
+                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+              )}
+              <span>{printFeedback.message}</span>
             </div>
           )}
         </div>
@@ -545,7 +698,54 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
             </button>
           </div>
 
-          {/* Baris Cadangan Struk Digital (Fallback jika printer thermal mati / habis kertas) */}
+          {/* Baris Cadangan Struk Digital & PDF 58mm (Fallback jika printer thermal mati / habis kertas) */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{
+                background: '#27272A',
+                borderColor: '#3F3F46',
+                color: '#E4E4E7',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                minHeight: 40,
+                padding: '0 10px',
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+              onClick={handlePrintPdf}
+              disabled={printingType !== null}
+            >
+              <FileText size={14} />
+              <span>{printingType === 'pdf' ? 'Menyiapkan...' : 'Cetak PDF 58mm'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{
+                background: '#27272A',
+                borderColor: '#3F3F46',
+                color: '#E4E4E7',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                minHeight: 40,
+                padding: '0 10px',
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+              onClick={handleDownloadBin}
+            >
+              <Download size={14} />
+              <span>Unduh .bin</span>
+            </button>
+          </div>
+
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <button
               type="button"

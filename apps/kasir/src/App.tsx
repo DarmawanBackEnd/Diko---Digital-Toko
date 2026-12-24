@@ -10,6 +10,7 @@ import { WarehousePage } from './pages/WarehousePage';
 import { TransactionsPage } from './pages/TransactionsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { StaffPage } from './pages/StaffPage';
+import { PrinterPage } from './pages/PrinterPage';
 import { useAuthStore, getRolePermissions } from './stores/authStore';
 
 function RoleGuard({
@@ -126,6 +127,10 @@ export function App() {
         <Route
           path="/warehouse"
           element={isLoggedIn ? <WarehousePage /> : <Navigate to="/login" replace />}
+        />
+        <Route
+          path="/printer"
+          element={isLoggedIn ? <PrinterPage /> : <Navigate to="/login" replace />}
         />
         <Route
           path="/produk"

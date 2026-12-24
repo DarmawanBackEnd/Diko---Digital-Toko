@@ -3,6 +3,28 @@
 
 import { PergerakanStok, ItemKeranjang, generateId } from '@kasir-pintar/core';
 import { catalogService } from './catalogService';
+import { getSupabaseClient, DEFAULT_MERCHANT_UUID } from './supabaseClient';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveMerchantUuid(): string {
+  if (typeof window === 'undefined') return DEFAULT_MERCHANT_UUID;
+  try {
+    const raw = localStorage.getItem('diko_merchant_profile_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      const candidate = parsed.merchantId || parsed.id || '';
+      if (UUID_REGEX.test(candidate)) return candidate;
+    }
+  } catch {
+    // fallback
+  }
+  return DEFAULT_MERCHANT_UUID;
+}
+
+function isDemoMerchant(): boolean {
+  return resolveMerchantUuid() === DEFAULT_MERCHANT_UUID;
+}
 
 export interface Gudang {
   id: string;
@@ -155,24 +177,61 @@ function isBrowser(): boolean {
 export const warehouseService = {
   // === MASTER GUDANG (CRUD) ===
   getGudang(): Gudang[] {
-    if (!isBrowser()) return INITIAL_GUDANG;
+    const demo = isDemoMerchant();
+    const merchantId = resolveMerchantUuid();
+    if (!isBrowser()) return demo ? INITIAL_GUDANG : [];
     const stored = localStorage.getItem(STORAGE_KEY_GUDANG);
     if (!stored) {
-      localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify(INITIAL_GUDANG));
-      return INITIAL_GUDANG;
+      if (demo) {
+        localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify(INITIAL_GUDANG));
+        return INITIAL_GUDANG;
+      }
+      const starter: Gudang = {
+        id: generateId(),
+        merchant_id: merchantId,
+        kode: 'GD-01',
+        nama: 'Gudang Utama',
+        lokasi: 'Toko Utama',
+        pic: 'Owner',
+        aktif: true,
+        created_at: new Date().toISOString(),
+        deleted_at: null,
+      };
+      localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify([starter]));
+      const supabase = getSupabaseClient();
+      if (supabase && UUID_REGEX.test(merchantId)) {
+        void (async () => {
+          await supabase.from('gudang').upsert(
+            {
+              id: starter.id,
+              merchant_id: merchantId,
+              kode: starter.kode,
+              nama: starter.nama,
+              lokasi: starter.lokasi || null,
+              pic: starter.pic,
+              updated_at: starter.created_at,
+              deleted_at: null,
+            },
+            { onConflict: 'id' }
+          );
+        })();
+      }
+      return [starter];
     }
     try {
       const parsed: Gudang[] = JSON.parse(stored);
       return parsed.filter((g) => !g.deleted_at);
     } catch {
-      return INITIAL_GUDANG;
+      return demo ? INITIAL_GUDANG : [];
     }
   },
 
   saveGudang(data: { id?: string; kode: string; nama: string; lokasi?: string; pic: string }): Gudang {
     const warehouses = this.getGudang();
+    const merchantId = resolveMerchantUuid();
     const now = new Date().toISOString();
 
+    let saved: Gudang;
     if (data.id) {
       const updated = warehouses.map((g) =>
         g.id === data.id
@@ -188,11 +247,11 @@ export const warehouseService = {
       if (isBrowser()) {
         localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify(updated));
       }
-      return updated.find((g) => g.id === data.id)!;
+      saved = updated.find((g) => g.id === data.id)!;
     } else {
       const newGudang: Gudang = {
         id: generateId(),
-        merchant_id: DEFAULT_MERCHANT_ID,
+        merchant_id: merchantId,
         kode: data.kode,
         nama: data.nama,
         lokasi: data.lokasi,
@@ -205,31 +264,69 @@ export const warehouseService = {
       if (isBrowser()) {
         localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify(updated));
       }
-      return newGudang;
+      saved = newGudang;
     }
+
+    const supabase = getSupabaseClient();
+    if (supabase && UUID_REGEX.test(saved.id) && UUID_REGEX.test(merchantId)) {
+      void (async () => {
+        await supabase.from('gudang').upsert(
+          {
+            id: saved.id,
+            merchant_id: merchantId,
+            kode: saved.kode,
+            nama: saved.nama,
+            lokasi: saved.lokasi || null,
+            pic: saved.pic,
+            updated_at: now,
+            deleted_at: null,
+          },
+          { onConflict: 'id' }
+        );
+      })();
+    }
+
+    return saved;
   },
 
   deleteGudang(id: string): void {
     const warehouses = this.getGudang();
+    const merchantId = resolveMerchantUuid();
     const now = new Date().toISOString();
     const updated = warehouses.map((g) => (g.id === id ? { ...g, deleted_at: now } : g));
     if (isBrowser()) {
       localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify(updated));
     }
+
+    const supabase = getSupabaseClient();
+    if (supabase && UUID_REGEX.test(id) && UUID_REGEX.test(merchantId)) {
+      void (async () => {
+        await supabase
+          .from('gudang')
+          .update({ deleted_at: now, updated_at: now })
+          .eq('id', id)
+          .eq('merchant_id', merchantId);
+      })();
+    }
   },
 
   // === LEDGER PERGERAKAN STOK (APPEND-ONLY) ===
   getPergerakanStok(produkId?: string, gudangId?: string): PergerakanStokRecord[] {
-    let records = INITIAL_PERGERAKAN_STOK;
+    const demo = isDemoMerchant();
+    let records: PergerakanStokRecord[] = demo ? INITIAL_PERGERAKAN_STOK : [];
     if (isBrowser()) {
       const stored = localStorage.getItem(STORAGE_KEY_PERGERAKAN_STOK);
       if (!stored) {
-        localStorage.setItem(STORAGE_KEY_PERGERAKAN_STOK, JSON.stringify(INITIAL_PERGERAKAN_STOK));
+        if (demo) {
+          localStorage.setItem(STORAGE_KEY_PERGERAKAN_STOK, JSON.stringify(INITIAL_PERGERAKAN_STOK));
+        } else {
+          records = [];
+        }
       } else {
         try {
           records = JSON.parse(stored);
         } catch {
-          records = INITIAL_PERGERAKAN_STOK;
+          records = demo ? INITIAL_PERGERAKAN_STOK : [];
         }
       }
     }
@@ -293,6 +390,7 @@ export const warehouseService = {
   }): PergerakanStokRecord {
     const products = catalogService.getProducts();
     const warehouses = this.getGudang();
+    const merchantId = resolveMerchantUuid();
     const product = products.find((p) => p.id === data.produk_id);
     const warehouse = warehouses.find((g) => g.id === data.gudang_id);
 
@@ -300,7 +398,7 @@ export const warehouseService = {
     const pelakuPrefix = data.dicatat_oleh ? `[Oleh: ${data.dicatat_oleh}] ` : '';
     const newEntry: PergerakanStokRecord = {
       id: generateId(),
-      merchant_id: DEFAULT_MERCHANT_ID,
+      merchant_id: merchantId,
       produk_id: data.produk_id,
       produk_nama: product?.nama || 'Produk',
       gudang_id: data.gudang_id,
@@ -322,6 +420,27 @@ export const warehouseService = {
       localStorage.setItem(STORAGE_KEY_PERGERAKAN_STOK, JSON.stringify(updated));
     }
 
+    const supabase = getSupabaseClient();
+    if (supabase && UUID_REGEX.test(merchantId)) {
+      void (async () => {
+        await supabase.from('pergerakan_stok').upsert(
+          {
+            id: newEntry.id,
+            merchant_id: merchantId,
+            produk_id: newEntry.produk_id,
+            produk_nama: newEntry.produk_nama,
+            gudang_id: newEntry.gudang_id || null,
+            qty: newEntry.qty,
+            tipe: 'masuk',
+            nomor_referensi: newEntry.nomor_referensi || null,
+            catatan: newEntry.catatan || null,
+            waktu_client: newEntry.waktu_client,
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        );
+      })();
+    }
+
     return newEntry;
   },
 
@@ -335,6 +454,7 @@ export const warehouseService = {
   }): PergerakanStokRecord {
     const products = catalogService.getProducts();
     const warehouses = this.getGudang();
+    const merchantId = resolveMerchantUuid();
     const product = products.find((p) => p.id === data.produk_id);
     const warehouse = warehouses.find((g) => g.id === data.gudang_id);
 
@@ -350,7 +470,7 @@ export const warehouseService = {
 
     const newEntry: PergerakanStokRecord = {
       id: generateId(),
-      merchant_id: DEFAULT_MERCHANT_ID,
+      merchant_id: merchantId,
       produk_id: data.produk_id,
       produk_nama: product?.nama || 'Produk',
       gudang_id: data.gudang_id,
@@ -370,6 +490,27 @@ export const warehouseService = {
       localStorage.setItem(STORAGE_KEY_PERGERAKAN_STOK, JSON.stringify(updated));
     }
 
+    const supabase = getSupabaseClient();
+    if (supabase && UUID_REGEX.test(merchantId)) {
+      void (async () => {
+        await supabase.from('pergerakan_stok').upsert(
+          {
+            id: newEntry.id,
+            merchant_id: merchantId,
+            produk_id: newEntry.produk_id,
+            produk_nama: newEntry.produk_nama,
+            gudang_id: newEntry.gudang_id || null,
+            qty: newEntry.qty,
+            tipe: 'penyesuaian',
+            nomor_referensi: newEntry.nomor_referensi || null,
+            catatan: newEntry.catatan || null,
+            waktu_client: newEntry.waktu_client,
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        );
+      })();
+    }
+
     return newEntry;
   },
 
@@ -382,6 +523,7 @@ export const warehouseService = {
   }): PergerakanStokRecord[] {
     const products = catalogService.getProducts();
     const warehouses = this.getGudang();
+    const merchantId = resolveMerchantUuid();
     const defaultWarehouse = warehouses.find((g) => g.kode === 'GD-02') || warehouses[0];
     const now = new Date().toISOString();
 
@@ -393,7 +535,7 @@ export const warehouseService = {
 
       newEntries.push({
         id: generateId(),
-        merchant_id: DEFAULT_MERCHANT_ID,
+        merchant_id: merchantId,
         produk_id: item.produk_id,
         produk_nama: item.nama_produk,
         gudang_id: defaultWarehouse?.id || 'g-2',
@@ -429,6 +571,7 @@ export const warehouseService = {
   }): PergerakanStokRecord[] {
     const products = catalogService.getProducts();
     const warehouses = this.getGudang();
+    const merchantId = resolveMerchantUuid();
     const defaultWarehouse = warehouses.find((g) => g.kode === 'GD-02') || warehouses[0];
     const now = new Date().toISOString();
 
@@ -440,7 +583,7 @@ export const warehouseService = {
 
       newEntries.push({
         id: generateId(),
-        merchant_id: DEFAULT_MERCHANT_ID,
+        merchant_id: merchantId,
         produk_id: item.produk_id,
         produk_nama: item.nama_produk,
         gudang_id: defaultWarehouse?.id || 'g-2',
@@ -465,6 +608,145 @@ export const warehouseService = {
     }
 
     return newEntries;
+  },
+
+  /**
+   * Sinkronisasi ledger stok & gudang dari Supabase (menggabungkan secara idempoten lewat UUIDv7 id).
+   */
+  async syncFromSupabaseAsync(merchantIdOverride?: string): Promise<{
+    synced: boolean;
+    movementCount: number;
+  }> {
+    const supabase = getSupabaseClient();
+    const localMovements = this.getPergerakanStok();
+    if (!supabase || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return { synced: false, movementCount: localMovements.length };
+    }
+
+    const merchantId =
+      merchantIdOverride && UUID_REGEX.test(merchantIdOverride)
+        ? merchantIdOverride
+        : resolveMerchantUuid();
+    const demo = merchantId === DEFAULT_MERCHANT_UUID;
+
+    const [{ data: gRows, error: gErr }, { data: mRows, error: mErr }] = await Promise.all([
+      supabase
+        .from('gudang')
+        .select('id, merchant_id, kode, nama, lokasi, pic, updated_at, deleted_at')
+        .eq('merchant_id', merchantId)
+        .is('deleted_at', null),
+      supabase
+        .from('pergerakan_stok')
+        .select(
+          'id, merchant_id, produk_id, produk_nama, gudang_id, varian_id, qty, tipe, ref_id, nomor_referensi, catatan, waktu_client, waktu_server'
+        )
+        .eq('merchant_id', merchantId)
+        .order('waktu_client', { ascending: false })
+        .limit(500),
+    ]);
+
+    if (gErr || mErr) {
+      return { synced: false, movementCount: localMovements.length };
+    }
+
+    let nextWarehouses = this.getGudang();
+    if (gRows && gRows.length > 0) {
+      nextWarehouses = gRows.map((g) => ({
+        id: String(g.id),
+        merchant_id: String(g.merchant_id),
+        kode: String(g.kode),
+        nama: String(g.nama),
+        lokasi: g.lokasi ? String(g.lokasi) : undefined,
+        pic: g.pic ? String(g.pic) : 'Owner',
+        aktif: true,
+        created_at: String(g.updated_at || new Date().toISOString()),
+        deleted_at: null,
+      }));
+      if (isBrowser()) {
+        localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify(nextWarehouses));
+      }
+    }
+
+    if (demo && (!mRows || mRows.length === 0)) {
+      return { synced: true, movementCount: localMovements.length };
+    }
+
+    const whMap = new Map(nextWarehouses.map((w) => [w.id, w.nama]));
+    const cloudMovements: PergerakanStokRecord[] = (mRows || []).map((r) => {
+      const rawTipe = String(r.tipe);
+      const normalizedTipe: PergerakanStokRecord['tipe'] =
+        rawTipe === 'masuk'
+          ? 'awal'
+          : (rawTipe as PergerakanStokRecord['tipe']);
+      return {
+        id: String(r.id),
+        merchant_id: String(r.merchant_id),
+        produk_id: String(r.produk_id),
+        produk_nama: r.produk_nama ? String(r.produk_nama) : 'Produk',
+        gudang_id: r.gudang_id ? String(r.gudang_id) : undefined,
+        gudang_nama: r.gudang_id ? whMap.get(String(r.gudang_id)) || 'Gudang' : 'Backoffice / Kasir',
+        varian_id: r.varian_id ? String(r.varian_id) : null,
+        qty: Number(r.qty),
+        tipe: normalizedTipe,
+        ref_id: r.ref_id ? String(r.ref_id) : null,
+        nomor_referensi: r.nomor_referensi ? String(r.nomor_referensi) : undefined,
+        catatan: r.catatan ? String(r.catatan) : undefined,
+        waktu_client: String(r.waktu_client),
+        waktu_server: String(r.waktu_server || r.waktu_client),
+      };
+    });
+
+    // Union idempoten berdasarkan UUIDv7 id: pertahankan mutasi offline lokal yang belum tersinkron + semua baris cloud
+    const unionMap = new Map<string, PergerakanStokRecord>();
+    for (const local of localMovements) {
+      if (demo || local.merchant_id === merchantId) {
+        unionMap.set(local.id, local);
+      }
+    }
+    for (const cloud of cloudMovements) {
+      unionMap.set(cloud.id, cloud);
+    }
+
+    const merged = Array.from(unionMap.values()).sort(
+      (a, b) => new Date(b.waktu_client).getTime() - new Date(a.waktu_client).getTime()
+    );
+
+    if (isBrowser()) {
+      localStorage.setItem(STORAGE_KEY_PERGERAKAN_STOK, JSON.stringify(merged));
+    }
+
+    return { synced: true, movementCount: merged.length };
+  },
+
+  subscribeStockRealtime(onChange: () => void): () => void {
+    const supabase = getSupabaseClient();
+    if (!supabase) return () => {};
+    const merchantId = resolveMerchantUuid();
+    const channel = supabase
+      .channel(`diko-kasir-stock-${merchantId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'pergerakan_stok',
+          filter: `merchant_id=eq.${merchantId}`,
+        },
+        () => {
+          onChange();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  },
+
+  resetWarehouseCache(): void {
+    if (!isBrowser()) return;
+    localStorage.removeItem(STORAGE_KEY_GUDANG);
+    localStorage.removeItem(STORAGE_KEY_PERGERAKAN_STOK);
   },
 
   // Peta cepat stok saat ini per produk_id (untuk tampilan badge stok di layar kasir)

@@ -3,6 +3,9 @@
 
 import { generateId, type PeranPengguna } from '@kasir-pintar/core';
 import { getSupabaseClient, DEFAULT_MERCHANT_UUID } from './supabaseClient';
+import { catalogService } from './catalogService';
+import { transactionService } from './transactionService';
+import { warehouseService } from './warehouseService';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -21,6 +24,11 @@ export interface LocalMerchantDevice {
   merchantId: string;
   namaToko: string;
   jenisUsaha: 'fnb' | 'retail';
+  alamat?: string;
+  telepon?: string;
+  footerStruk?: string;
+  qrisImageUrl?: string;
+  qrisPayload?: string;
   emailOwner: string;
   kodePerangkat: string;
   namaPerangkat: string;
@@ -35,6 +43,9 @@ const DEFAULT_DEVICE: LocalMerchantDevice = {
   merchantId: DEFAULT_MERCHANT_UUID,
   namaToko: 'Diko Coffee & Eatery',
   jenisUsaha: 'fnb',
+  alamat: 'Outlet Pusat — Jakarta',
+  telepon: '0812-3456-7890',
+  footerStruk: 'Terima kasih telah berbelanja di Diko!',
   emailOwner: 'budi@dikokopi.id',
   kodePerangkat: 'D1',
   namaPerangkat: 'Kasir Depan',
@@ -87,6 +98,11 @@ export const kasirStaffService = {
           merchantId: parsed.merchantId || parsed.id || DEFAULT_DEVICE.merchantId,
           namaToko: parsed.namaToko || parsed.nama_toko || DEFAULT_DEVICE.namaToko,
           jenisUsaha: (parsed.jenisUsaha || parsed.jenis_usaha || 'fnb') as 'fnb' | 'retail',
+          alamat: parsed.alamat || undefined,
+          telepon: parsed.telepon || undefined,
+          footerStruk: parsed.footerStruk || parsed.footer_struk || undefined,
+          qrisImageUrl: parsed.qrisImageUrl || parsed.qris_image_url || undefined,
+          qrisPayload: parsed.qrisPayload || parsed.qris_payload || undefined,
           emailOwner: parsed.emailOwner || parsed.email_owner || DEFAULT_DEVICE.emailOwner,
           kodePerangkat: parsed.kodePerangkat || parsed.kode_perangkat || 'D1',
           namaPerangkat: parsed.namaPerangkat || parsed.nama_perangkat || 'Kasir Depan',
@@ -186,13 +202,15 @@ export const kasirStaffService = {
 
     this.saveDeviceProfile(device);
     this.saveStaffList([owner]);
+    transactionService.resetStoreLocalData();
+    catalogService.clearCatalogCache();
+    warehouseService.resetWarehouseCache();
 
     // Sync non-blocking ke Supabase
     const supabase = getSupabaseClient();
     if (supabase) {
-      void supabase
-        .from('merchant')
-        .upsert(
+      void (async () => {
+        const { error: mErr } = await supabase.from('merchant').upsert(
           {
             id: merchantUuid,
             nama: namaToko,
@@ -201,22 +219,22 @@ export const kasirStaffService = {
             kode_pairing: device.kodePairing,
           },
           { onConflict: 'id' }
-        )
-        .then(() =>
-          supabase.from('pengguna').upsert(
-            {
-              id: ownerUuid,
-              merchant_id: merchantUuid,
-              nama: namaPemilik,
-              email,
-              pin_hash: pinOwner,
-              peran: 'owner',
-              aktif: true,
-              is_primary_owner: true,
-            },
-            { onConflict: 'id' }
-          )
         );
+        if (mErr) return;
+        await supabase.from('pengguna').upsert(
+          {
+            id: ownerUuid,
+            merchant_id: merchantUuid,
+            nama: namaPemilik,
+            email,
+            pin_hash: pinOwner,
+            peran: 'owner',
+            aktif: true,
+            is_primary_owner: true,
+          },
+          { onConflict: 'id' }
+        );
+      })();
     }
 
     return { ok: true, device, owner };
@@ -238,7 +256,9 @@ export const kasirStaffService = {
 
     const { data: merchantRow } = await supabase
       .from('merchant')
-      .select('id, nama, jenis_usaha, email_owner, kode_pairing')
+      .select(
+        'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing'
+      )
       .eq('id', merchantId)
       .maybeSingle();
 
@@ -248,6 +268,11 @@ export const kasirStaffService = {
         merchantId: merchantRow.id,
         namaToko: merchantRow.nama,
         jenisUsaha: (merchantRow.jenis_usaha as 'fnb' | 'retail') || 'fnb',
+        alamat: merchantRow.alamat || undefined,
+        telepon: merchantRow.telepon || undefined,
+        footerStruk: merchantRow.footer_struk || undefined,
+        qrisImageUrl: merchantRow.qris_image_url || undefined,
+        qrisPayload: merchantRow.qris_payload || undefined,
         emailOwner: merchantRow.email_owner || current.emailOwner,
         kodePairing: merchantRow.kode_pairing || current.kodePairing,
       });
@@ -278,46 +303,92 @@ export const kasirStaffService = {
   },
 
   /**
-   * Pairing perangkat nyata via Kode Pairing Supabase (DKO-XXXX) → unduh nama toko & seluruh staf 3 peran
+   * Pairing perangkat nyata via Kode Pairing Supabase (DKO-XXXX) → unduh nama toko, staf 3 peran & katalog menu
    */
   async pairDeviceFromSupabaseAsync(input: {
     kodePairing: string;
     namaPerangkat: string;
     kodePerangkat?: string;
-  }): Promise<{ ok: true; device: LocalMerchantDevice; staffCount: number } | { ok: false; error: string }> {
+  }): Promise<
+    | { ok: true; device: LocalMerchantDevice; staffCount: number; productCount: number }
+    | { ok: false; error: string }
+  > {
     const cleanCode = input.kodePairing.trim().toUpperCase();
     if (!/^DKO-\d{4}$/.test(cleanCode)) {
       return { ok: false, error: 'Format kode pairing tidak valid. Contoh: DKO-8492.' };
     }
 
+    const previousMerchantId = this.getDeviceProfile().merchantId;
     const supabase = getSupabaseClient();
-    if (supabase && (typeof navigator === 'undefined' || navigator.onLine)) {
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+
+    if (supabase && isOnline) {
       const { data: mRow, error: mErr } = await supabase
         .from('merchant')
-        .select('id, nama, jenis_usaha, email_owner, kode_pairing')
+        .select(
+          'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing'
+        )
         .eq('kode_pairing', cleanCode)
         .maybeSingle();
 
-      if (!mErr && mRow) {
-        const updated: LocalMerchantDevice = {
-          merchantId: mRow.id,
-          namaToko: mRow.nama,
-          jenisUsaha: (mRow.jenis_usaha as 'fnb' | 'retail') || 'fnb',
-          emailOwner: mRow.email_owner || '',
-          kodePerangkat: (input.kodePerangkat || 'D1').toUpperCase(),
-          namaPerangkat: input.namaPerangkat.trim() || 'Kasir Depan',
-          kodePairing: mRow.kode_pairing,
-          pairedAt: new Date().toISOString(),
-        };
-        this.saveDeviceProfile(updated);
-        const synced = await this.syncFromSupabaseAsync();
-        return { ok: true, device: updated, staffCount: synced.staffCount };
+      if (mErr) {
+        return { ok: false, error: `Gagal memeriksa kode pairing ke server: ${mErr.message}` };
       }
+
+      if (!mRow) {
+        return {
+          ok: false,
+          error:
+            'Kode pairing tidak ditemukan di server. Periksa kembali kode di Backoffice → Staf & Akses PIN.',
+        };
+      }
+
+      const updated: LocalMerchantDevice = {
+        merchantId: mRow.id,
+        namaToko: mRow.nama,
+        jenisUsaha: (mRow.jenis_usaha as 'fnb' | 'retail') || 'fnb',
+        alamat: mRow.alamat || undefined,
+        telepon: mRow.telepon || undefined,
+        footerStruk: mRow.footer_struk || undefined,
+        qrisImageUrl: mRow.qris_image_url || undefined,
+        qrisPayload: mRow.qris_payload || undefined,
+        emailOwner: mRow.email_owner || '',
+        kodePerangkat: (input.kodePerangkat || 'D1').toUpperCase(),
+        namaPerangkat: input.namaPerangkat.trim() || 'Kasir Depan',
+        kodePairing: mRow.kode_pairing,
+        pairedAt: new Date().toISOString(),
+      };
+
+      if (mRow.id !== previousMerchantId) {
+        transactionService.resetStoreLocalData();
+        catalogService.clearCatalogCache();
+        warehouseService.resetWarehouseCache();
+      }
+
+      this.saveDeviceProfile(updated);
+
+      const [staffRes, catalogRes] = await Promise.all([
+        this.syncFromSupabaseAsync(),
+        catalogService.syncFromSupabaseAsync(mRow.id),
+        warehouseService.syncFromSupabaseAsync(mRow.id),
+      ]);
+
+      return {
+        ok: true,
+        device: updated,
+        staffCount: staffRes.staffCount,
+        productCount: catalogRes.productCount,
+      };
     }
 
     const localRes = this.pairDeviceWithCode(input);
     if (!localRes.ok) return localRes;
-    return { ok: true, device: localRes.device, staffCount: this.getActiveStaff().length };
+    return {
+      ok: true,
+      device: localRes.device,
+      staffCount: this.getActiveStaff().length,
+      productCount: catalogService.getProducts().length,
+    };
   },
 
   /**
@@ -384,20 +455,22 @@ export const kasirStaffService = {
     const dev = this.getDeviceProfile();
     const merchantId = UUID_REGEX.test(dev.merchantId) ? dev.merchantId : DEFAULT_MERCHANT_UUID;
     if (supabase) {
-      void supabase.from('pengguna').upsert(
-        {
-          id: staff.id,
-          merchant_id: merchantId,
-          nama: staff.nama,
-          email: staff.email || null,
-          pin_hash: staff.pin,
-          peran: staff.peran,
-          aktif: true,
-          is_primary_owner: false,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
+      void (async () => {
+        await supabase.from('pengguna').upsert(
+          {
+            id: staff.id,
+            merchant_id: merchantId,
+            nama: staff.nama,
+            email: staff.email || null,
+            pin_hash: staff.pin,
+            peran: staff.peran,
+            aktif: true,
+            is_primary_owner: false,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+      })();
     }
 
     return { ok: true, staff };
@@ -441,23 +514,46 @@ export const kasirStaffService = {
     const dev = this.getDeviceProfile();
     const merchantId = UUID_REGEX.test(dev.merchantId) ? dev.merchantId : DEFAULT_MERCHANT_UUID;
     if (supabase && UUID_REGEX.test(updated.id)) {
-      void supabase.from('pengguna').upsert(
-        {
-          id: updated.id,
-          merchant_id: merchantId,
-          nama: updated.nama,
-          email: updated.email || null,
-          pin_hash: updated.pin,
-          peran: updated.peran,
-          aktif: updated.aktif,
-          is_primary_owner: Boolean(updated.isPrimaryOwner),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
+      void (async () => {
+        await supabase.from('pengguna').upsert(
+          {
+            id: updated.id,
+            merchant_id: merchantId,
+            nama: updated.nama,
+            email: updated.email || null,
+            pin_hash: updated.pin,
+            peran: updated.peran,
+            aktif: updated.aktif,
+            is_primary_owner: Boolean(updated.isPrimaryOwner),
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+      })();
     }
 
     return { ok: true, staff: updated };
+  },
+
+  subscribeStaffRealtime(onChange: () => void): () => void {
+    const supabase = getSupabaseClient();
+    if (!supabase) return () => {};
+    const dev = this.getDeviceProfile();
+    const merchantId = UUID_REGEX.test(dev.merchantId) ? dev.merchantId : DEFAULT_MERCHANT_UUID;
+    const channel = supabase
+      .channel(`diko-kasir-staff-${merchantId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pengguna', filter: `merchant_id=eq.${merchantId}` },
+        () => {
+          onChange();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   },
 
   regeneratePairingCode(): LocalMerchantDevice {
@@ -471,6 +567,11 @@ export const kasirStaffService = {
   resetToDemoStore(): void {
     localStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(DEFAULT_DEVICE));
     localStorage.setItem(STORAGE_STAFF_KEY, JSON.stringify(DEFAULT_STAFF));
+    transactionService.resetStoreLocalData();
+    catalogService.clearCatalogCache();
+    warehouseService.resetWarehouseCache();
+    transactionService.getTransactions();
+    catalogService.getProducts();
   },
 
   getRoleLabel(peran: PeranPengguna): string {

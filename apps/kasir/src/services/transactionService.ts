@@ -31,6 +31,10 @@ function resolveMerchantUuid(): string {
   return DEFAULT_MERCHANT_UUID;
 }
 
+function isDemoMerchant(): boolean {
+  return resolveMerchantUuid() === DEFAULT_MERCHANT_UUID;
+}
+
 function resolveDeviceCode(): string {
   if (typeof window === 'undefined') return DEVICE_CODE;
   try {
@@ -303,30 +307,43 @@ export const transactionService = {
   // === COUNTER NOMOR STRUK LOKAL (Rule 2.6: D1-000001) ===
   getNextReceiptNumber(): string {
     const devCode = resolveDeviceCode();
-    if (!isBrowser()) return `${devCode}-000005`;
+    const fallbackBase = isDemoMerchant() ? INITIAL_TRANSACTIONS.length : 0;
+    if (!isBrowser()) return `${devCode}-${String(fallbackBase + 1).padStart(6, '0')}`;
     const raw = localStorage.getItem(STORAGE_KEY_COUNTER);
-    const current = raw ? parseInt(raw, 10) : INITIAL_TRANSACTIONS.length;
-    const next = (Number.isNaN(current) ? INITIAL_TRANSACTIONS.length : current) + 1;
+    const current = raw !== null ? parseInt(raw, 10) : fallbackBase;
+    const next = (Number.isNaN(current) ? fallbackBase : current) + 1;
     localStorage.setItem(STORAGE_KEY_COUNTER, String(next));
     return `${devCode}-${String(next).padStart(6, '0')}`;
   },
 
   // === TRANSAKSI ===
   getTransactions(): StoredTransaction[] {
-    if (!isBrowser()) return INITIAL_TRANSACTIONS;
+    const demo = isDemoMerchant();
+    if (!isBrowser()) return demo ? INITIAL_TRANSACTIONS : [];
     const stored = localStorage.getItem(STORAGE_KEY_TRANSACTIONS);
     if (!stored) {
-      localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(INITIAL_TRANSACTIONS));
-      if (!localStorage.getItem(STORAGE_KEY_COUNTER)) {
-        localStorage.setItem(STORAGE_KEY_COUNTER, String(INITIAL_TRANSACTIONS.length));
+      if (demo) {
+        localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(INITIAL_TRANSACTIONS));
+        if (!localStorage.getItem(STORAGE_KEY_COUNTER)) {
+          localStorage.setItem(STORAGE_KEY_COUNTER, String(INITIAL_TRANSACTIONS.length));
+        }
+        return INITIAL_TRANSACTIONS;
       }
-      return INITIAL_TRANSACTIONS;
+      return [];
     }
     try {
       return JSON.parse(stored) as StoredTransaction[];
     } catch {
-      return INITIAL_TRANSACTIONS;
+      return demo ? INITIAL_TRANSACTIONS : [];
     }
+  },
+
+  resetStoreLocalData(): void {
+    if (!isBrowser()) return;
+    localStorage.removeItem(STORAGE_KEY_TRANSACTIONS);
+    localStorage.removeItem(STORAGE_KEY_OUTBOX);
+    localStorage.removeItem(STORAGE_KEY_COUNTER);
+    localStorage.removeItem(STORAGE_KEY_SHIFTS);
   },
 
   // Simpan transaksi secara SINKRON ke penyimpanan lokal + outbox + ledger stok (Rule 2.2 & 2.4)
@@ -487,16 +504,20 @@ export const transactionService = {
 
   // === OUTBOX & SYNC WORKER ===
   getOutbox(): LocalOutboxItem[] {
-    if (!isBrowser()) return INITIAL_OUTBOX;
+    const demo = isDemoMerchant();
+    if (!isBrowser()) return demo ? INITIAL_OUTBOX : [];
     const stored = localStorage.getItem(STORAGE_KEY_OUTBOX);
     if (!stored) {
-      localStorage.setItem(STORAGE_KEY_OUTBOX, JSON.stringify(INITIAL_OUTBOX));
-      return INITIAL_OUTBOX;
+      if (demo) {
+        localStorage.setItem(STORAGE_KEY_OUTBOX, JSON.stringify(INITIAL_OUTBOX));
+        return INITIAL_OUTBOX;
+      }
+      return [];
     }
     try {
       return JSON.parse(stored) as LocalOutboxItem[];
     } catch {
-      return INITIAL_OUTBOX;
+      return demo ? INITIAL_OUTBOX : [];
     }
   },
 
@@ -803,16 +824,20 @@ export const transactionService = {
 
   // === RIWAYAT SHIFT ===
   getShiftHistory(): ClosedShiftRecord[] {
-    if (!isBrowser()) return INITIAL_SHIFTS;
+    const demo = isDemoMerchant();
+    if (!isBrowser()) return demo ? INITIAL_SHIFTS : [];
     const stored = localStorage.getItem(STORAGE_KEY_SHIFTS);
     if (!stored) {
-      localStorage.setItem(STORAGE_KEY_SHIFTS, JSON.stringify(INITIAL_SHIFTS));
-      return INITIAL_SHIFTS;
+      if (demo) {
+        localStorage.setItem(STORAGE_KEY_SHIFTS, JSON.stringify(INITIAL_SHIFTS));
+        return INITIAL_SHIFTS;
+      }
+      return [];
     }
     try {
       return JSON.parse(stored) as ClosedShiftRecord[];
     } catch {
-      return INITIAL_SHIFTS;
+      return demo ? INITIAL_SHIFTS : [];
     }
   },
 

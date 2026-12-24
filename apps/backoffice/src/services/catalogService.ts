@@ -2,6 +2,28 @@
 // Mendukung persistensi lokal (localStorage) dan siap disambungkan ke Supabase client
 
 import { Produk, Kategori, Varian, generateId } from '@kasir-pintar/core';
+import { getSupabaseClient, DEFAULT_MERCHANT_UUID } from './supabaseClient';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveMerchantUuid(): string {
+  if (typeof window === 'undefined') return DEFAULT_MERCHANT_UUID;
+  try {
+    const raw = localStorage.getItem('diko_merchant_profile_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      const candidate = parsed.id || parsed.merchantId || '';
+      if (UUID_REGEX.test(candidate)) return candidate;
+    }
+  } catch {
+    // fallback
+  }
+  return DEFAULT_MERCHANT_UUID;
+}
+
+function isDemoMerchant(): boolean {
+  return resolveMerchantUuid() === DEFAULT_MERCHANT_UUID;
+}
 
 export interface ProductWithDetails extends Produk {
   kategori_nama?: string;
@@ -166,24 +188,30 @@ function isBrowser(): boolean {
 export const catalogService = {
   // === KATEGORI ===
   getCategories(): Kategori[] {
-    if (!isBrowser()) return INITIAL_CATEGORIES;
+    const demo = isDemoMerchant();
+    if (!isBrowser()) return demo ? INITIAL_CATEGORIES : [];
     const stored = localStorage.getItem(STORAGE_KEY_CATEGORIES);
     if (!stored) {
-      localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(INITIAL_CATEGORIES));
-      return INITIAL_CATEGORIES;
+      if (demo) {
+        localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(INITIAL_CATEGORIES));
+        return INITIAL_CATEGORIES;
+      }
+      return [];
     }
     try {
       const parsed: Kategori[] = JSON.parse(stored);
       return parsed.filter((c) => !c.deleted_at);
     } catch {
-      return INITIAL_CATEGORIES;
+      return demo ? INITIAL_CATEGORIES : [];
     }
   },
 
   saveCategory(nama: string, urutan?: number, id?: string): Kategori {
     const categories = this.getCategories();
+    const merchantId = resolveMerchantUuid();
     const now = new Date().toISOString();
 
+    let saved: Kategori;
     if (id) {
       // Update
       const updated = categories.map((c) =>
@@ -192,12 +220,12 @@ export const catalogService = {
       if (isBrowser()) {
         localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(updated));
       }
-      return updated.find((c) => c.id === id)!;
+      saved = updated.find((c) => c.id === id)!;
     } else {
       // Create baru
       const newCat: Kategori = {
         id: generateId(),
-        merchant_id: DEFAULT_MERCHANT_ID,
+        merchant_id: merchantId,
         nama,
         urutan: urutan ?? categories.length + 1,
         updated_at: now,
@@ -207,34 +235,70 @@ export const catalogService = {
       if (isBrowser()) {
         localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(updated));
       }
-      return newCat;
+      saved = newCat;
     }
+
+    const supabase = getSupabaseClient();
+    if (supabase && UUID_REGEX.test(saved.id) && UUID_REGEX.test(merchantId)) {
+      void (async () => {
+        await supabase.from('kategori').upsert(
+          {
+            id: saved.id,
+            merchant_id: merchantId,
+            nama: saved.nama,
+            urutan: saved.urutan,
+            updated_at: saved.updated_at,
+            deleted_at: null,
+          },
+          { onConflict: 'id' }
+        );
+      })();
+    }
+
+    return saved;
   },
 
   deleteCategory(id: string): void {
     const categories = this.getCategories();
+    const merchantId = resolveMerchantUuid();
     const now = new Date().toISOString();
-    const updated = categories.map((c) => (c.id === id ? { ...c, deleted_at: now } : c));
+    const updated = categories.map((c) => (c.id === id ? { ...c, deleted_at: now, updated_at: now } : c));
     if (isBrowser()) {
       localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(updated));
+    }
+
+    const supabase = getSupabaseClient();
+    if (supabase && UUID_REGEX.test(id) && UUID_REGEX.test(merchantId)) {
+      void (async () => {
+        await supabase
+          .from('kategori')
+          .update({ deleted_at: now, updated_at: now })
+          .eq('id', id)
+          .eq('merchant_id', merchantId);
+      })();
     }
   },
 
   // === PRODUK ===
   getProducts(): ProductWithDetails[] {
+    const demo = isDemoMerchant();
     const categories = this.getCategories();
     const catMap = new Map(categories.map((c) => [c.id, c.nama]));
 
-    let rawProducts: Array<Produk & { variants: Varian[] }> = INITIAL_PRODUCTS;
+    let rawProducts: Array<Produk & { variants: Varian[] }> = demo ? INITIAL_PRODUCTS : [];
     if (isBrowser()) {
       const stored = localStorage.getItem(STORAGE_KEY_PRODUCTS);
       if (!stored) {
-        localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(INITIAL_PRODUCTS));
+        if (demo) {
+          localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(INITIAL_PRODUCTS));
+        } else {
+          rawProducts = [];
+        }
       } else {
         try {
           rawProducts = JSON.parse(stored);
         } catch {
-          rawProducts = INITIAL_PRODUCTS;
+          rawProducts = demo ? INITIAL_PRODUCTS : [];
         }
       }
     }
@@ -258,41 +322,43 @@ export const catalogService = {
     variants: Array<{ id?: string; nama: string; selisih_harga: number }>;
   }): ProductWithDetails {
     const products = this.getProducts();
+    const merchantId = resolveMerchantUuid();
     const now = new Date().toISOString();
     const productId = data.id || generateId();
+    const existingProduct = data.id ? products.find((p) => p.id === data.id) : undefined;
+    const previousVariantIds = (existingProduct?.variants || []).map((v) => v.id);
 
     const formattedVariants: Varian[] = data.variants.map((v) => ({
-      id: v.id || generateId(),
+      id: v.id && UUID_REGEX.test(v.id) ? v.id : v.id || generateId(),
       produk_id: productId,
       nama: v.nama,
-      selisih_harga: Number(v.selisih_harga) || 0,
+      selisih_harga: Math.round(Number(v.selisih_harga) || 0),
       updated_at: now,
       deleted_at: null,
     }));
 
     let updated: Array<Produk & { variants: Varian[] }>;
+    let savedRow: Produk & { variants: Varian[] };
 
-    if (data.id) {
+    if (data.id && existingProduct) {
       // Update produk
-      updated = products.map((p) =>
-        p.id === data.id
-          ? {
-              ...p,
-              nama: data.nama,
-              kategori_id: data.kategori_id,
-              sku: data.sku,
-              harga: Math.round(Number(data.harga)),
-              lacak_stok: data.lacak_stok,
-              updated_at: now,
-              variants: formattedVariants,
-            }
-          : p
-      );
+      savedRow = {
+        ...existingProduct,
+        merchant_id: merchantId,
+        nama: data.nama,
+        kategori_id: data.kategori_id,
+        sku: data.sku,
+        harga: Math.round(Number(data.harga)),
+        lacak_stok: data.lacak_stok,
+        updated_at: now,
+        variants: formattedVariants,
+      };
+      updated = products.map((p) => (p.id === data.id ? savedRow : p));
     } else {
       // Tambah baru
-      const newProduct: Produk & { variants: Varian[] } = {
+      savedRow = {
         id: productId,
-        merchant_id: DEFAULT_MERCHANT_ID,
+        merchant_id: merchantId,
         nama: data.nama,
         kategori_id: data.kategori_id,
         sku: data.sku,
@@ -302,11 +368,62 @@ export const catalogService = {
         deleted_at: null,
         variants: formattedVariants,
       };
-      updated = [newProduct, ...products];
+      updated = [savedRow, ...products];
     }
 
     if (isBrowser()) {
       localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(updated));
+    }
+
+    const supabase = getSupabaseClient();
+    if (supabase && UUID_REGEX.test(productId) && UUID_REGEX.test(merchantId)) {
+      const kategoriUuid =
+        savedRow.kategori_id && UUID_REGEX.test(savedRow.kategori_id) ? savedRow.kategori_id : null;
+      const activeVarIds = new Set(formattedVariants.map((v) => v.id));
+      const removedVariantIds = previousVariantIds.filter(
+        (oldId) => UUID_REGEX.test(oldId) && !activeVarIds.has(oldId)
+      );
+
+      void (async () => {
+        const { error: pErr } = await supabase.from('produk').upsert(
+          {
+            id: productId,
+            merchant_id: merchantId,
+            kategori_id: kategoriUuid,
+            nama: savedRow.nama,
+            sku: savedRow.sku,
+            harga: savedRow.harga,
+            lacak_stok: savedRow.lacak_stok,
+            updated_at: now,
+            deleted_at: null,
+          },
+          { onConflict: 'id' }
+        );
+        if (pErr) return;
+
+        const validVariants = formattedVariants.filter((v) => UUID_REGEX.test(v.id));
+        if (validVariants.length > 0) {
+          await supabase.from('varian').upsert(
+            validVariants.map((v) => ({
+              id: v.id,
+              produk_id: productId,
+              nama: v.nama,
+              selisih_harga: v.selisih_harga,
+              updated_at: now,
+              deleted_at: null,
+            })),
+            { onConflict: 'id' }
+          );
+        }
+
+        if (removedVariantIds.length > 0) {
+          await supabase
+            .from('varian')
+            .update({ deleted_at: now, updated_at: now })
+            .eq('produk_id', productId)
+            .in('id', removedVariantIds);
+        }
+      })();
     }
 
     return this.getProducts().find((p) => p.id === productId)!;
@@ -314,10 +431,127 @@ export const catalogService = {
 
   deleteProduct(id: string): void {
     const products = this.getProducts();
+    const merchantId = resolveMerchantUuid();
     const now = new Date().toISOString();
-    const updated = products.map((p) => (p.id === id ? { ...p, deleted_at: now } : p));
+    const updated = products.map((p) => (p.id === id ? { ...p, deleted_at: now, updated_at: now } : p));
     if (isBrowser()) {
       localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(updated));
     }
+
+    const supabase = getSupabaseClient();
+    if (supabase && UUID_REGEX.test(id) && UUID_REGEX.test(merchantId)) {
+      void (async () => {
+        await supabase
+          .from('produk')
+          .update({ deleted_at: now, updated_at: now })
+          .eq('id', id)
+          .eq('merchant_id', merchantId);
+      })();
+    }
+  },
+
+  // Tarik katalog (kategori, produk, varian) dari Supabase Postgres untuk merchant aktif
+  async fetchCatalogFromSupabaseAsync(): Promise<{
+    categories: Kategori[];
+    products: ProductWithDetails[];
+    connected: boolean;
+  }> {
+    const supabase = getSupabaseClient();
+    const localCats = this.getCategories();
+    const localProds = this.getProducts();
+    if (!supabase) {
+      return { categories: localCats, products: localProds, connected: false };
+    }
+
+    const merchantId = resolveMerchantUuid();
+    const demo = merchantId === DEFAULT_MERCHANT_UUID;
+
+    const [{ data: kRows, error: kErr }, { data: pRows, error: pErr }] = await Promise.all([
+      supabase
+        .from('kategori')
+        .select('id, merchant_id, nama, urutan, updated_at, deleted_at')
+        .eq('merchant_id', merchantId)
+        .is('deleted_at', null)
+        .order('urutan', { ascending: true }),
+      supabase
+        .from('produk')
+        .select('id, merchant_id, kategori_id, nama, sku, harga, lacak_stok, updated_at, deleted_at')
+        .eq('merchant_id', merchantId)
+        .is('deleted_at', null)
+        .order('updated_at', { ascending: false }),
+    ]);
+
+    if (kErr || pErr) {
+      return { categories: localCats, products: localProds, connected: false };
+    }
+
+    // Jika toko demo dan Supabase masih kosong, pertahankan katalog demo lokal
+    if (demo && (!kRows || kRows.length === 0) && (!pRows || pRows.length === 0)) {
+      return { categories: localCats, products: localProds, connected: true };
+    }
+
+    const productIds = (pRows || []).map((p) => String(p.id));
+    let varianByProduct = new Map<string, Varian[]>();
+
+    if (productIds.length > 0) {
+      const { data: vRows } = await supabase
+        .from('varian')
+        .select('id, produk_id, nama, selisih_harga, updated_at, deleted_at')
+        .in('produk_id', productIds)
+        .is('deleted_at', null);
+
+      if (vRows) {
+        for (const v of vRows) {
+          const pid = String(v.produk_id);
+          const list = varianByProduct.get(pid) || [];
+          list.push({
+            id: String(v.id),
+            produk_id: pid,
+            nama: String(v.nama),
+            selisih_harga: Number(v.selisih_harga || 0),
+            updated_at: String(v.updated_at || new Date().toISOString()),
+            deleted_at: null,
+          });
+          varianByProduct.set(pid, list);
+        }
+      }
+    }
+
+    const mappedCats: Kategori[] = (kRows || []).map((k) => ({
+      id: String(k.id),
+      merchant_id: String(k.merchant_id),
+      nama: String(k.nama),
+      urutan: Number(k.urutan || 0),
+      updated_at: String(k.updated_at || new Date().toISOString()),
+      deleted_at: null,
+    }));
+
+    const catMap = new Map(mappedCats.map((c) => [c.id, c.nama]));
+    const mappedProds: Array<Produk & { variants: Varian[] }> = (pRows || []).map((p) => ({
+      id: String(p.id),
+      merchant_id: String(p.merchant_id),
+      kategori_id: p.kategori_id ? String(p.kategori_id) : null,
+      nama: String(p.nama),
+      sku: p.sku ? String(p.sku) : null,
+      harga: Number(p.harga || 0),
+      lacak_stok: Boolean(p.lacak_stok),
+      updated_at: String(p.updated_at || new Date().toISOString()),
+      deleted_at: null,
+      variants: varianByProduct.get(String(p.id)) || [],
+    }));
+
+    if (isBrowser()) {
+      localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(mappedCats));
+      localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(mappedProds));
+    }
+
+    return {
+      categories: mappedCats,
+      products: mappedProds.map((p) => ({
+        ...p,
+        kategori_nama: p.kategori_id ? catMap.get(p.kategori_id) || 'Tanpa Kategori' : 'Tanpa Kategori',
+      })),
+      connected: true,
+    };
   },
 };

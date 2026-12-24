@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import './globals.css';
+import { AuthGate } from '../components/AuthGate';
 
 export const metadata: Metadata = {
-  title: 'Kasir Pintar — Backoffice',
-  description: 'Sistem manajemen backoffice untuk Kasir Pintar POS',
+  title: 'Diko Backoffice — Digital Toko POS',
+  description: 'Sistem manajemen backoffice offline-first untuk Diko (Digital Toko)',
 };
 
 export default function RootLayout({
@@ -21,7 +22,9 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body>{children}</body>
+      <body>
+        <AuthGate>{children}</AuthGate>
+      </body>
     </html>
   );
 }

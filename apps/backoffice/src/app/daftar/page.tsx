@@ -1,7 +1,7 @@
 'use client';
 
 // Halaman Registrasi & Onboarding Toko Baru Diko — Disamakan 1:1 dengan desain FigCraft
-// Pendaftar pertama otomatis menjadi Owner (Pemilik) dengan 4 kotak PIN Owner & kode perangkat D1
+// Menggunakan Supabase Auth sungguhan + membuat Merchant, Owner PIN 4-digit, & kategori awal
 
 import { useState, useRef } from 'react';
 import Link from 'next/link';
@@ -12,8 +12,12 @@ import {
   Tablet,
   ArrowRight,
   AlertCircle,
+  Mail,
+  CheckCircle2,
+  KeyRound,
 } from 'lucide-react';
-import { backofficeStaffService } from '../../services/staffService';
+import { authService } from '../../services/authService';
+import type { MerchantProfile, StaffMember } from '../../services/staffService';
 
 export default function DaftarTokoPage() {
   const router = useRouter();
@@ -21,9 +25,17 @@ export default function DaftarTokoPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [namaToko, setNamaToko] = useState('');
+  const [alamatToko, setAlamatToko] = useState('');
   const [jenisUsaha, setJenisUsaha] = useState<'fnb' | 'retail'>('fnb');
   const [pinDigits, setPinDigits] = useState<[string, string, string, string]>(['', '', '', '']);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResending, setIsResending] = useState(false);
+  const [resendInfo, setResendInfo] = useState('');
+  const [pendingVerification, setPendingVerification] = useState<{
+    merchant: MerchantProfile;
+    owner: StaffMember;
+  } | null>(null);
 
   const pinRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null]);
 
@@ -43,29 +55,55 @@ export default function DaftarTokoPage() {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setResendInfo('');
     if (password.trim().length < 6) {
       setError('Kata sandi minimal 6 karakter.');
       return;
     }
 
     const pinOwner = pinDigits.join('');
-    const res = backofficeStaffService.registerMerchantAsOwner({
-      namaPemilik,
-      email,
-      namaToko,
-      jenisUsaha,
-      pinOwner,
-    });
+    setIsSubmitting(true);
+    try {
+      const res = await authService.signUpOwnerWithMerchant({
+        namaPemilik,
+        email,
+        password,
+        namaToko,
+        jenisUsaha,
+        alamat: alamatToko,
+        pinOwner,
+      });
 
-    if (!res.ok) {
-      setError(res.error);
-      return;
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+
+      if (res.needsEmailVerification) {
+        setPendingVerification({ merchant: res.merchant, owner: res.owner });
+        return;
+      }
+
+      router.push('/?onboarding=success');
+    } finally {
+      setIsSubmitting(false);
     }
+  };
 
-    router.push('/staf?onboarding=success');
+  const handleResendEmail = async () => {
+    if (!pendingVerification) return;
+    setIsResending(true);
+    setResendInfo('');
+    const res = await authService.resendVerificationEmail(pendingVerification.merchant.email_owner);
+    setIsResending(false);
+    if (res.ok) {
+      setResendInfo(`Tautan verifikasi baru dikirim ke ${pendingVerification.merchant.email_owner}.`);
+    } else {
+      setResendInfo(res.error || 'Gagal mengirim ulang email verifikasi.');
+    }
   };
 
   return (
@@ -225,7 +263,143 @@ export default function DaftarTokoPage() {
           </div>
         </div>
 
-        {/* Sisi Kanan: Form Daftar Toko Baru (Sesuai FigCraft 1:1) */}
+        {/* Sisi Kanan: Konfirmasi Verifikasi Email atau Form Daftar Toko Baru */}
+        {pendingVerification ? (
+          <div
+            style={{
+              padding: '40px 48px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+              gap: 18,
+            }}
+          >
+            <div
+              style={{
+                width: 54,
+                height: 54,
+                borderRadius: 14,
+                background: 'var(--color-enamel-50)',
+                border: '1px solid var(--color-enamel-100)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Mail size={26} color="var(--color-enamel-600)" />
+            </div>
+
+            <div>
+              <h2 style={{ fontSize: 22, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                Cek Email Anda untuk Verifikasi
+              </h2>
+              <p style={{ fontSize: 13, color: 'var(--color-muted-foreground)', marginTop: 6, lineHeight: 1.55 }}>
+                Toko <strong>{pendingVerification.merchant.nama_toko}</strong> sudah tercatat. Kami
+                telah mengirim tautan konfirmasi ke{' '}
+                <strong>{pendingVerification.merchant.email_owner}</strong>. Klik tautan tersebut
+                lalu masuk ke Backoffice.
+              </p>
+            </div>
+
+            <div
+              style={{
+                padding: '14px 16px',
+                borderRadius: 12,
+                background: 'var(--color-latar)',
+                border: '1px solid var(--color-border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                fontSize: 12.5,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: 'var(--color-muted-foreground)' }}>Nama Toko</span>
+                <strong style={{ color: 'var(--color-enamel-900)' }}>
+                  {pendingVerification.merchant.nama_toko}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: 'var(--color-muted-foreground)' }}>Kode Pairing Kasir</span>
+                <strong
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--color-enamel-600)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                >
+                  <KeyRound size={13} />
+                  {pendingVerification.merchant.kode_pairing}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: 'var(--color-muted-foreground)' }}>PIN Kasir Owner</span>
+                <strong style={{ fontFamily: 'var(--font-mono)', color: 'var(--color-enamel-900)' }}>
+                  {pendingVerification.owner.pin}
+                </strong>
+              </div>
+            </div>
+
+            {resendInfo && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '9px 12px',
+                  borderRadius: 8,
+                  background: 'var(--color-enamel-50)',
+                  border: '1px solid var(--color-enamel-100)',
+                  color: 'var(--color-enamel-900)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                <CheckCircle2 size={15} color="var(--color-enamel-600)" />
+                <span>{resendInfo}</span>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <Link
+                href="/masuk"
+                className="bo-btn bo-btn-primary"
+                style={{
+                  height: 46,
+                  borderRadius: 10,
+                  justifyContent: 'center',
+                  fontSize: 13.5,
+                  fontWeight: 700,
+                  textDecoration: 'none',
+                  gap: 8,
+                }}
+              >
+                <span>Sudah Verifikasi? Masuk ke Backoffice</span>
+                <ArrowRight size={15} />
+              </Link>
+
+              <button
+                type="button"
+                onClick={handleResendEmail}
+                disabled={isResending}
+                className="bo-btn bo-btn-secondary"
+                style={{
+                  height: 42,
+                  borderRadius: 10,
+                  justifyContent: 'center',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  gap: 6,
+                }}
+              >
+                <Mail size={14} />
+                <span>{isResending ? 'Mengirim ulang...' : 'Kirim Ulang Email Verifikasi'}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <form
           onSubmit={handleSubmit}
           style={{
@@ -233,7 +407,7 @@ export default function DaftarTokoPage() {
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'center',
-            gap: 18,
+            gap: 16,
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -302,11 +476,11 @@ export default function DaftarTokoPage() {
           <div className="bo-form-row" style={{ gap: 14 }}>
             <div className="bo-form-group" style={{ marginBottom: 0, gap: 6 }}>
               <label className="bo-form-label" htmlFor="owner-email">
-                Email / No. WhatsApp
+                Email Pemilik
               </label>
               <input
                 id="owner-email"
-                type="text"
+                type="email"
                 className="bo-form-input"
                 style={{ height: 42 }}
                 placeholder="budi@dikokopi.id"
@@ -396,6 +570,21 @@ export default function DaftarTokoPage() {
             </div>
           </div>
 
+          <div className="bo-form-group" style={{ marginBottom: 0, gap: 6 }}>
+            <label className="bo-form-label" htmlFor="store-address">
+              Alamat Toko (Opsional — tampil di header struk)
+            </label>
+            <input
+              id="store-address"
+              type="text"
+              className="bo-form-input"
+              style={{ height: 40 }}
+              placeholder="Contoh: Jl. Merdeka No. 18, Bandung"
+              value={alamatToko}
+              onChange={(e) => setAlamatToko(e.target.value)}
+            />
+          </div>
+
           {/* 4 Kotak PIN Owner (Sesuai FigCraft 1:1) */}
           <div className="bo-form-group" style={{ marginBottom: 0, gap: 6 }}>
             <label className="bo-form-label" htmlFor="owner-pin-0">
@@ -439,6 +628,7 @@ export default function DaftarTokoPage() {
 
           <button
             type="submit"
+            disabled={isSubmitting}
             className="bo-btn bo-btn-primary"
             style={{
               height: 48,
@@ -447,23 +637,21 @@ export default function DaftarTokoPage() {
               fontSize: 14,
               fontWeight: 700,
               gap: 8,
+              opacity: isSubmitting ? 0.7 : 1,
             }}
           >
-            <span>Buat Toko &amp; Masuk sebagai Owner</span>
+            <span>{isSubmitting ? 'Mendaftarkan Toko...' : 'Buat Toko & Masuk sebagai Owner'}</span>
             <ArrowRight size={16} />
           </button>
 
           <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--color-muted-foreground)' }}>
             Sudah punya akun toko?{' '}
-            <Link href="/" style={{ color: 'var(--color-enamel-600)', fontWeight: 600 }}>
+            <Link href="/masuk" style={{ color: 'var(--color-enamel-600)', fontWeight: 600 }}>
               Masuk ke Backoffice
-            </Link>{' '}
-            atau{' '}
-            <Link href="/staf" style={{ color: 'var(--color-enamel-600)', fontWeight: 600 }}>
-              Kelola Staf &amp; Pairing Tablet
             </Link>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

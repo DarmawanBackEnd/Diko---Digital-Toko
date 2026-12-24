@@ -3,9 +3,10 @@
 // Halaman Manajemen Warehouse & Stok Inventori Backoffice Diko
 // Menerapkan aturan mutlak AGENTS.md Rule 2.4: Stok adalah Ledger, Bukan Angka yang Di-Update!
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { warehouseService, Gudang, PergerakanStokRecord, StokProdukRingkasan } from '../../services/warehouseService';
+import { catalogService } from '../../services/catalogService';
 import { formatRupiahFull } from '@kasir-pintar/core';
 import {
   Boxes,
@@ -62,13 +63,14 @@ export default function WarehousePage() {
 
   // Toast Notification
   const [toastMessage, setToastMessage] = useState<string>('');
+  const [cloudLive, setCloudLive] = useState<boolean>(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(''), 3000);
   };
 
-  const loadData = () => {
+  const loadData = useCallback(() => {
     const whList = warehouseService.getGudang();
     const stockList = warehouseService.getStokRingkasan();
     const movementList = warehouseService.getPergerakanStok();
@@ -85,11 +87,25 @@ export default function WarehousePage() {
       setRestockProductId(stockList[0].produk_id);
       setOpnameProductId(stockList[0].produk_id);
     }
-  };
+  }, [restockWarehouseId, restockProductId]);
 
   useEffect(() => {
     loadData();
-  }, []);
+    const syncCloud = () => {
+      void Promise.all([
+        catalogService.fetchCatalogFromSupabaseAsync(),
+        warehouseService.fetchStockMovementsFromSupabaseAsync(),
+      ]).then(([, whRes]) => {
+        setCloudLive(whRes.connected);
+        loadData();
+      });
+    };
+    syncCloud();
+    const unsubscribe = warehouseService.subscribeStockRealtime(() => {
+      syncCloud();
+    });
+    return () => unsubscribe();
+  }, [loadData]);
 
   // Filtered Stock Summary
   const filteredStock = useMemo(() => {
@@ -230,8 +246,26 @@ export default function WarehousePage() {
       <main className="bo-main">
         {/* Header */}
         <header className="bo-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <h1 className="bo-header-title">Manajemen Warehouse & Stok</h1>
+            {cloudLive && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  background: 'rgba(5, 150, 105, 0.1)',
+                  color: '#059669',
+                }}
+              >
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#059669' }} />
+                Supabase Live
+              </span>
+            )}
           </div>
           <div style={{ flex: 1 }} />
           <button

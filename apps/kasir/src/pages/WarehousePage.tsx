@@ -2,9 +2,10 @@
 // Menerapkan aturan mutlak AGENTS.md Rule 2.4: Stok adalah Ledger, Bukan Angka yang Di-Update!
 // Terintegrasi langsung di localhost:5173
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { AdminNavbar } from '../components/AdminNavbar';
 import { warehouseService, Gudang, PergerakanStokRecord, StokProdukRingkasan } from '../services/warehouseService';
+import { catalogService } from '../services/catalogService';
 import { useAuthStore, getRolePermissions } from '../stores/authStore';
 import { formatRupiahFull } from '@kasir-pintar/core';
 import {
@@ -21,6 +22,7 @@ import {
   X,
   Search,
   ShieldCheck,
+  RefreshCw,
 } from 'lucide-react';
 
 export function WarehousePage() {
@@ -67,13 +69,14 @@ export function WarehousePage() {
 
   // Toast Notification
   const [toastMessage, setToastMessage] = useState<string>('');
+  const [isRefreshingStock, setIsRefreshingStock] = useState<boolean>(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(''), 3000);
   };
 
-  const loadData = () => {
+  const loadData = useCallback(() => {
     const whList = warehouseService.getGudang();
     const stockList = warehouseService.getStokRingkasan();
     const movementList = warehouseService.getPergerakanStok();
@@ -90,11 +93,35 @@ export function WarehousePage() {
       setRestockProductId(stockList[0].produk_id);
       setOpnameProductId(stockList[0].produk_id);
     }
-  };
+  }, [restockWarehouseId, restockProductId]);
 
   useEffect(() => {
     loadData();
-  }, []);
+    const syncCloud = () => {
+      void Promise.all([
+        catalogService.syncFromSupabaseAsync(),
+        warehouseService.syncFromSupabaseAsync(),
+      ]).then(() => {
+        loadData();
+      });
+    };
+    syncCloud();
+    const unsubscribe = warehouseService.subscribeStockRealtime(() => {
+      syncCloud();
+    });
+    return () => unsubscribe();
+  }, [loadData]);
+
+  const handleRefreshStock = async () => {
+    setIsRefreshingStock(true);
+    await Promise.all([
+      catalogService.syncFromSupabaseAsync(),
+      warehouseService.syncFromSupabaseAsync(),
+    ]);
+    loadData();
+    setIsRefreshingStock(false);
+    showToast('Stok & katalog berhasil disegarkan dari Supabase');
+  };
 
   // Filtered Stock Summary
   const filteredStock = useMemo(() => {
@@ -290,6 +317,16 @@ export function WarehousePage() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button
+              type="button"
+              className="bo-btn bo-btn-secondary"
+              onClick={handleRefreshStock}
+              disabled={isRefreshingStock}
+              style={{ background: 'var(--color-kertas)', border: '1px solid var(--color-garis)' }}
+            >
+              <RefreshCw size={15} />
+              <span>{isRefreshingStock ? 'Menyegarkan...' : 'Segarkan Stok'}</span>
+            </button>
             {perms.canAdjustStockAndWarehouse && (
               <button
                 type="button"

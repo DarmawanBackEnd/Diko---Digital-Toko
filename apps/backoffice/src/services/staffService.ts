@@ -21,6 +21,11 @@ export interface MerchantProfile {
   id: string;
   nama_toko: string;
   jenis_usaha: 'fnb' | 'retail';
+  alamat?: string;
+  telepon?: string;
+  footer_struk?: string;
+  qris_image_url?: string;
+  qris_payload?: string;
   email_owner: string;
   kode_perangkat: string;
   nama_perangkat: string;
@@ -35,6 +40,9 @@ const DEFAULT_MERCHANT: MerchantProfile = {
   id: DEFAULT_MERCHANT_UUID,
   nama_toko: 'Diko Coffee & Eatery',
   jenis_usaha: 'fnb',
+  alamat: 'Outlet Pusat — Jakarta',
+  telepon: '0812-3456-7890',
+  footer_struk: 'Terima kasih telah berbelanja di Diko!',
   email_owner: 'budi@dikokopi.id',
   kode_perangkat: 'D1',
   nama_perangkat: 'Outlet Utama (D1)',
@@ -171,9 +179,8 @@ export const backofficeStaffService = {
 
     const supabase = getSupabaseClient();
     if (supabase) {
-      void supabase
-        .from('merchant')
-        .upsert(
+      void (async () => {
+        const { error: mErr } = await supabase.from('merchant').upsert(
           {
             id: merchantId,
             nama: namaToko,
@@ -182,22 +189,22 @@ export const backofficeStaffService = {
             kode_pairing: merchant.kode_pairing,
           },
           { onConflict: 'id' }
-        )
-        .then(() =>
-          supabase.from('pengguna').upsert(
-            {
-              id: ownerId,
-              merchant_id: merchantId,
-              nama: namaPemilik,
-              email,
-              pin_hash: pinOwner,
-              peran: 'owner',
-              aktif: true,
-              is_primary_owner: true,
-            },
-            { onConflict: 'id' }
-          )
         );
+        if (mErr) return;
+        await supabase.from('pengguna').upsert(
+          {
+            id: ownerId,
+            merchant_id: merchantId,
+            nama: namaPemilik,
+            email,
+            pin_hash: pinOwner,
+            peran: 'owner',
+            aktif: true,
+            is_primary_owner: true,
+          },
+          { onConflict: 'id' }
+        );
+      })();
     }
 
     return { ok: true, merchant, owner };
@@ -237,27 +244,53 @@ export const backofficeStaffService = {
 
     this.saveStaffList([...list, newStaff]);
 
-    const supabase = getSupabaseClient();
-    const merchant = this.getMerchant();
-    const merchantId = UUID_REGEX.test(merchant.id) ? merchant.id : DEFAULT_MERCHANT_UUID;
-    if (supabase) {
-      void supabase.from('pengguna').upsert(
-        {
-          id: newStaff.id,
-          merchant_id: merchantId,
-          nama: newStaff.nama,
-          email: newStaff.email || null,
-          pin_hash: newStaff.pin,
-          peran: newStaff.peran,
-          aktif: true,
-          is_primary_owner: false,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
-    }
+    void this.syncStaffToSupabaseAsync(newStaff);
 
     return { ok: true, staff: newStaff };
+  },
+
+  async syncStaffToSupabaseAsync(
+    staff: StaffMember
+  ): Promise<{ synced: boolean; error?: string }> {
+    const supabase = getSupabaseClient();
+    if (!supabase || !UUID_REGEX.test(staff.id)) {
+      return { synced: false };
+    }
+    const merchant = this.getMerchant();
+    const merchantId = UUID_REGEX.test(merchant.id) ? merchant.id : DEFAULT_MERCHANT_UUID;
+    const { error } = await supabase.from('pengguna').upsert(
+      {
+        id: staff.id,
+        merchant_id: merchantId,
+        nama: staff.nama,
+        email: staff.email || null,
+        pin_hash: staff.pin,
+        peran: staff.peran,
+        aktif: staff.aktif,
+        is_primary_owner: Boolean(staff.isPrimaryOwner),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) {
+      return { synced: false, error: error.message };
+    }
+    return { synced: true };
+  },
+
+  async syncPairingCodeToSupabaseAsync(
+    kodePairing: string
+  ): Promise<{ synced: boolean; error?: string }> {
+    const supabase = getSupabaseClient();
+    if (!supabase) return { synced: false };
+    const merchant = this.getMerchant();
+    const merchantId = UUID_REGEX.test(merchant.id) ? merchant.id : DEFAULT_MERCHANT_UUID;
+    const { error } = await supabase
+      .from('merchant')
+      .update({ kode_pairing: kodePairing })
+      .eq('id', merchantId);
+    if (error) return { synced: false, error: error.message };
+    return { synced: true };
   },
 
   updateStaff(
@@ -298,25 +331,7 @@ export const backofficeStaffService = {
 
     this.saveStaffList(list.map((s) => (s.id === id ? updated : s)));
 
-    const supabase = getSupabaseClient();
-    const merchant = this.getMerchant();
-    const merchantId = UUID_REGEX.test(merchant.id) ? merchant.id : DEFAULT_MERCHANT_UUID;
-    if (supabase && UUID_REGEX.test(updated.id)) {
-      void supabase.from('pengguna').upsert(
-        {
-          id: updated.id,
-          merchant_id: merchantId,
-          nama: updated.nama,
-          email: updated.email || null,
-          pin_hash: updated.pin,
-          peran: updated.peran,
-          aktif: updated.aktif,
-          is_primary_owner: Boolean(updated.isPrimaryOwner),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
-    }
+    void this.syncStaffToSupabaseAsync(updated);
 
     return { ok: true, staff: updated };
   },
@@ -329,14 +344,7 @@ export const backofficeStaffService = {
     };
     this.saveMerchant(updated);
 
-    const supabase = getSupabaseClient();
-    const merchantId = UUID_REGEX.test(updated.id) ? updated.id : DEFAULT_MERCHANT_UUID;
-    if (supabase) {
-      void supabase
-        .from('merchant')
-        .update({ kode_pairing: updated.kode_pairing })
-        .eq('id', merchantId);
-    }
+    void this.syncPairingCodeToSupabaseAsync(updated.kode_pairing);
 
     return updated;
   },
@@ -359,7 +367,9 @@ export const backofficeStaffService = {
 
     const { data: mRow } = await supabase
       .from('merchant')
-      .select('id, nama, jenis_usaha, email_owner, kode_pairing, created_at')
+      .select(
+        'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing, created_at'
+      )
       .eq('id', merchantId)
       .maybeSingle();
 
@@ -370,6 +380,11 @@ export const backofficeStaffService = {
         id: mRow.id,
         nama_toko: mRow.nama,
         jenis_usaha: (mRow.jenis_usaha as 'fnb' | 'retail') || 'fnb',
+        alamat: mRow.alamat ?? currentMerchant.alamat,
+        telepon: mRow.telepon ?? currentMerchant.telepon,
+        footer_struk: mRow.footer_struk ?? currentMerchant.footer_struk,
+        qris_image_url: mRow.qris_image_url ?? undefined,
+        qris_payload: mRow.qris_payload ?? undefined,
         email_owner: mRow.email_owner || currentMerchant.email_owner,
         kode_pairing: mRow.kode_pairing || currentMerchant.kode_pairing,
         terdaftar_pada: mRow.created_at || currentMerchant.terdaftar_pada,
@@ -399,6 +414,74 @@ export const backofficeStaffService = {
     }
 
     return { merchant: nextMerchant, staff: nextStaff, connected: Boolean(mRow) };
+  },
+
+  async updateMerchantProfileAsync(patch: {
+    nama_toko: string;
+    jenis_usaha: 'fnb' | 'retail';
+    alamat?: string;
+    telepon?: string;
+    footer_struk?: string;
+    qris_image_url?: string | null;
+    qris_payload?: string | null;
+  }): Promise<{ ok: boolean; merchant: MerchantProfile; error?: string }> {
+    const current = this.getMerchant();
+    const namaToko = patch.nama_toko.trim();
+    if (!namaToko) {
+      return { ok: false, merchant: current, error: 'Nama toko wajib diisi.' };
+    }
+
+    const nextQris =
+      patch.qris_image_url === undefined
+        ? current.qris_image_url
+        : patch.qris_image_url || undefined;
+
+    const nextQrisPayload =
+      patch.qris_payload === undefined
+        ? current.qris_payload
+        : patch.qris_payload?.trim() || undefined;
+
+    const updated: MerchantProfile = {
+      ...current,
+      nama_toko: namaToko,
+      jenis_usaha: patch.jenis_usaha,
+      alamat: patch.alamat?.trim() || undefined,
+      telepon: patch.telepon?.trim() || undefined,
+      footer_struk: patch.footer_struk?.trim() || undefined,
+      qris_image_url: nextQris,
+      qris_payload: nextQrisPayload,
+    };
+
+    this.saveMerchant(updated);
+
+    const supabase = getSupabaseClient();
+    const merchantId = UUID_REGEX.test(updated.id) ? updated.id : DEFAULT_MERCHANT_UUID;
+    if (supabase) {
+      const { error } = await supabase
+        .from('merchant')
+        .update({
+          nama: updated.nama_toko,
+          jenis_usaha: updated.jenis_usaha,
+          alamat: updated.alamat || null,
+          telepon: updated.telepon || null,
+          footer_struk: updated.footer_struk || null,
+          qris_image_url: updated.qris_image_url || null,
+          qris_payload: updated.qris_payload || null,
+        })
+        .eq('id', merchantId);
+
+      if (error) {
+        return { ok: false, merchant: updated, error: error.message };
+      }
+    }
+
+    return { ok: true, merchant: updated };
+  },
+
+  resetToDemoStore(): { merchant: MerchantProfile; staff: StaffMember[] } {
+    this.saveMerchant(DEFAULT_MERCHANT);
+    this.saveStaffList(DEFAULT_STAFF);
+    return { merchant: DEFAULT_MERCHANT, staff: DEFAULT_STAFF };
   },
 
   getRoleLabel(peran: PeranPengguna): string {

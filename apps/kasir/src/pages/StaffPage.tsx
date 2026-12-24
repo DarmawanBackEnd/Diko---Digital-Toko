@@ -75,6 +75,9 @@ export function StaffPage() {
 
   useEffect(() => {
     loadData();
+    void kasirStaffService.syncFromSupabaseAsync().then((res) => {
+      if (res.synced) loadData();
+    });
   }, []);
 
   const showToast = (msg: string) => {

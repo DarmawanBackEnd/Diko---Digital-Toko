@@ -40,6 +40,9 @@ export interface BackofficeTransaction {
   dibayar: number;
   kembalian: number;
   status: StatusTransaksi;
+  void_alasan?: string;
+  void_oleh?: string;
+  void_pada?: string;
   waktu_client: string;
   waktu_server: string;
   sync_status: 'synced' | 'pending';
@@ -232,18 +235,25 @@ const INITIAL_SHIFTS: BackofficeShiftRecord[] = [
   },
 ];
 
+function isDemoMerchant(): boolean {
+  return resolveBackofficeMerchantUuid() === DEFAULT_MERCHANT_UUID;
+}
+
 export const backofficeTransactionService = {
   getTransactions(): BackofficeTransaction[] {
-    if (!isBrowser()) return INITIAL_TRANSACTIONS;
+    if (!isBrowser()) return isDemoMerchant() ? INITIAL_TRANSACTIONS : [];
     const raw = localStorage.getItem(STORAGE_KEY_BO_TRANSACTIONS);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEY_BO_TRANSACTIONS, JSON.stringify(INITIAL_TRANSACTIONS));
-      return INITIAL_TRANSACTIONS;
+      if (isDemoMerchant()) {
+        localStorage.setItem(STORAGE_KEY_BO_TRANSACTIONS, JSON.stringify(INITIAL_TRANSACTIONS));
+        return INITIAL_TRANSACTIONS;
+      }
+      return [];
     }
     try {
       return JSON.parse(raw) as BackofficeTransaction[];
     } catch {
-      return INITIAL_TRANSACTIONS;
+      return isDemoMerchant() ? INITIAL_TRANSACTIONS : [];
     }
   },
 
@@ -301,16 +311,19 @@ export const backofficeTransactionService = {
   },
 
   getShifts(): BackofficeShiftRecord[] {
-    if (!isBrowser()) return INITIAL_SHIFTS;
+    if (!isBrowser()) return isDemoMerchant() ? INITIAL_SHIFTS : [];
     const raw = localStorage.getItem(STORAGE_KEY_BO_SHIFTS);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEY_BO_SHIFTS, JSON.stringify(INITIAL_SHIFTS));
-      return INITIAL_SHIFTS;
+      if (isDemoMerchant()) {
+        localStorage.setItem(STORAGE_KEY_BO_SHIFTS, JSON.stringify(INITIAL_SHIFTS));
+        return INITIAL_SHIFTS;
+      }
+      return [];
     }
     try {
       return JSON.parse(raw) as BackofficeShiftRecord[];
     } catch {
-      return INITIAL_SHIFTS;
+      return isDemoMerchant() ? INITIAL_SHIFTS : [];
     }
   },
 
@@ -334,11 +347,11 @@ export const backofficeTransactionService = {
     const { data, error } = await supabase
       .from('transaksi')
       .select(
-        'id, device_kode, shift_id, nomor_struk, kasir_nama, subtotal, diskon, total, metode_bayar, dibayar, kembalian, status, waktu_client, waktu_server, transaksi_item(produk_id, varian_id, nama_produk, harga_satuan, qty, diskon, catatan)'
+        'id, device_kode, shift_id, nomor_struk, kasir_nama, subtotal, diskon, total, metode_bayar, dibayar, kembalian, status, void_alasan, void_oleh, void_pada, waktu_client, waktu_server, transaksi_item(produk_id, varian_id, nama_produk, harga_satuan, qty, diskon, catatan)'
       )
       .eq('merchant_id', merchantId)
       .order('waktu_client', { ascending: false })
-      .limit(100);
+      .limit(200);
 
     if (error || !data) {
       return { transactions: localList, cloudCount: 0, connected: false };
@@ -357,6 +370,9 @@ export const backofficeTransactionService = {
       dibayar: number;
       kembalian: number;
       status: string;
+      void_alasan: string | null;
+      void_oleh: string | null;
+      void_pada: string | null;
       waktu_client: string;
       waktu_server: string;
       transaksi_item?: Array<{
@@ -392,14 +408,21 @@ export const backofficeTransactionService = {
       dibayar: Number(row.dibayar),
       kembalian: Number(row.kembalian || 0),
       status: (row.status === 'void' ? 'void' : 'selesai') as StatusTransaksi,
+      void_alasan: row.void_alasan || undefined,
+      void_oleh: row.void_oleh || undefined,
+      void_pada: row.void_pada || undefined,
       waktu_client: row.waktu_client,
       waktu_server: row.waktu_server || row.waktu_client,
       sync_status: 'synced',
     }));
 
-    // Gabungkan data cloud (prioritas utama) dengan data awal agar dashboard tetap kaya saat baru mulai
-    const cloudIds = new Set(cloudTx.map((t) => t.id));
-    const merged = [...cloudTx, ...localList.filter((t) => !cloudIds.has(t.id))];
+    // Untuk merchant nyata, ganti daftar lokal dengan data cloud agar data demo tidak pernah tercampur
+    const merged = isDemoMerchant()
+      ? (() => {
+          const cloudIds = new Set(cloudTx.map((t) => t.id));
+          return [...cloudTx, ...localList.filter((t) => !cloudIds.has(t.id))];
+        })()
+      : [...cloudTx];
     merged.sort((a, b) => new Date(b.waktu_client).getTime() - new Date(a.waktu_client).getTime());
 
     if (isBrowser()) {
@@ -442,8 +465,12 @@ export const backofficeTransactionService = {
       jumlah_transaksi: Number(row.total_transaksi || 0),
     }));
 
-    const cloudIds = new Set(cloudShifts.map((s) => s.id));
-    const merged = [...cloudShifts, ...localShifts.filter((s) => !cloudIds.has(s.id))];
+    const merged = isDemoMerchant()
+      ? (() => {
+          const cloudIds = new Set(cloudShifts.map((s) => s.id));
+          return [...cloudShifts, ...localShifts.filter((s) => !cloudIds.has(s.id))];
+        })()
+      : [...cloudShifts];
     if (isBrowser()) {
       localStorage.setItem(STORAGE_KEY_BO_SHIFTS, JSON.stringify(merged));
     }

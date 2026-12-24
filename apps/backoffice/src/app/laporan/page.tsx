@@ -22,10 +22,18 @@ import {
   type BackofficeTransaction,
   type BackofficeShiftRecord,
 } from '../../services/transactionService';
+import {
+  DATE_PERIOD_OPTIONS,
+  isIsoInDatePeriod,
+  type DatePeriodPreset,
+} from '../../services/dateFilter';
 
 export default function LaporanPage() {
   const [transactions, setTransactions] = useState<BackofficeTransaction[]>([]);
   const [shifts, setShifts] = useState<BackofficeShiftRecord[]>([]);
+  const [periodPreset, setPeriodPreset] = useState<DatePeriodPreset>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
 
   useEffect(() => {
     setTransactions(backofficeTransactionService.getTransactions());
@@ -47,8 +55,22 @@ export default function LaporanPage() {
     return () => unsubscribe();
   }, []);
 
+  const filteredTransactions = useMemo(() => {
+    return transactions.filter((t) =>
+      isIsoInDatePeriod(t.waktu_client, periodPreset, customStart, customEnd)
+    );
+  }, [transactions, periodPreset, customStart, customEnd]);
+
+  const filteredShifts = useMemo(() => {
+    return shifts.filter((s) =>
+      isIsoInDatePeriod(s.dibuka_pada, periodPreset, customStart, customEnd)
+    );
+  }, [shifts, periodPreset, customStart, customEnd]);
+
   const report = useMemo(() => {
-    const valid = transactions.filter((t) => t.status === 'selesai');
+    const valid = filteredTransactions.filter((t) => t.status === 'selesai');
+    const voided = filteredTransactions.filter((t) => t.status === 'void');
+    const voidTotal = voided.reduce((sum, t) => sum + t.total, 0);
     const omzet = valid.reduce((sum, t) => sum + t.total, 0);
     const totalDiskon = valid.reduce((sum, t) => sum + t.diskon_transaksi, 0);
     const tunai = valid
@@ -75,8 +97,20 @@ export default function LaporanPage() {
       .sort((a, b) => b.qty - a.qty)
       .slice(0, 6);
 
-    return { count: valid.length, omzet, totalDiskon, tunai, qris, avg, tunaiPct, qrisPct, topMenus };
-  }, [transactions]);
+    return {
+      count: valid.length,
+      voidCount: voided.length,
+      voidTotal,
+      omzet,
+      totalDiskon,
+      tunai,
+      qris,
+      avg,
+      tunaiPct,
+      qrisPct,
+      topMenus,
+    };
+  }, [filteredTransactions]);
 
   const handleExportCsv = () => {
     const headers = [
@@ -85,28 +119,36 @@ export default function LaporanPage() {
       'Device',
       'Waktu Client',
       'Kasir',
+      'Status',
       'Metode Bayar',
       'Subtotal',
       'Diskon',
       'Total',
+      'Void Oleh',
+      'Alasan Void',
     ];
-    const rows = transactions.map((tx) => [
+    const rows = filteredTransactions.map((tx) => [
       tx.nomor_struk,
       tx.id,
       tx.device_kode,
       tx.waktu_client,
       tx.kasir_nama,
+      tx.status.toUpperCase(),
       tx.metode_bayar.toUpperCase(),
       String(tx.subtotal),
       String(tx.diskon_transaksi),
       String(tx.total),
+      tx.void_oleh || '',
+      tx.void_alasan || '',
     ]);
-    const csv = [headers, ...rows].map((r) => r.map((c) => `"${c}"`).join(',')).join('\n');
+    const csv = [headers, ...rows]
+      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `diko-laporan-penjualan-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `diko-laporan-${periodPreset}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -145,6 +187,40 @@ export default function LaporanPage() {
         </header>
 
         <div className="bo-content">
+          {/* Period Filter Bar */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+            {DATE_PERIOD_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`bo-btn ${periodPreset === opt.value ? 'bo-btn-primary' : 'bo-btn-secondary'}`}
+                style={{ padding: '5px 12px', borderRadius: 999, fontSize: 12 }}
+                onClick={() => setPeriodPreset(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+            {periodPreset === 'custom' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <input
+                  type="date"
+                  className="bo-form-input"
+                  style={{ height: 34, width: 'auto', fontSize: 12 }}
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                />
+                <span style={{ fontSize: 12, color: 'var(--color-muted-foreground)' }}>s/d</span>
+                <input
+                  type="date"
+                  className="bo-form-input"
+                  style={{ height: 34, width: 'auto', fontSize: 12 }}
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+
           {/* KPI Cards */}
           <div className="bo-stats-grid">
             <div className="bo-stat-card">
@@ -170,6 +246,11 @@ export default function LaporanPage() {
               </div>
               <div className="bo-stat-change" style={{ color: 'var(--color-muted-foreground)' }}>
                 Rata-rata {formatRupiahFull(report.avg)}
+                {report.voidCount > 0 && (
+                  <span style={{ color: 'var(--color-status-gagal)', marginLeft: 6, fontWeight: 700 }}>
+                    • {report.voidCount} VOID ({formatRupiahFull(report.voidTotal)})
+                  </span>
+                )}
               </div>
             </div>
 
@@ -320,7 +401,14 @@ export default function LaporanPage() {
                 </tr>
               </thead>
               <tbody>
-                {shifts.map((shift) => (
+                {filteredShifts.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: 28, color: 'var(--color-muted-foreground)', fontSize: 13 }}>
+                      Tidak ada riwayat tutup shift pada periode ini.
+                    </td>
+                  </tr>
+                ) : (
+                filteredShifts.map((shift) => (
                   <tr key={shift.id}>
                     <td>
                       <div style={{ fontWeight: 700 }}>{shift.kasir_nama}</div>
@@ -364,7 +452,8 @@ export default function LaporanPage() {
                       )}
                     </td>
                   </tr>
-                ))}
+                ))
+                )}
               </tbody>
             </table>
           </div>

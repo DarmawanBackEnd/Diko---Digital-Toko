@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard,
   UtensilsCrossed,
@@ -13,20 +13,37 @@ import {
   Receipt,
   BarChart3,
   Users,
+  Settings,
   Store,
+  LogOut,
+  PlusCircle,
 } from 'lucide-react';
 import { backofficeStaffService } from '../services/staffService';
+import { authService, type BackofficeSessionMode } from '../services/authService';
 
 export function Sidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const [storeName, setStoreName] = useState('Diko Coffee & Eatery');
-  const [deviceLabel, setDeviceLabel] = useState('Outlet Utama (D1)');
+  const [ownerSubtitle, setOwnerSubtitle] = useState('Outlet Utama (D1)');
+  const [sessionMode, setSessionMode] = useState<BackofficeSessionMode>('demo');
 
   useEffect(() => {
     const m = backofficeStaffService.getMerchant();
+    const mode = authService.getSessionMode();
     setStoreName(m.nama_toko);
-    setDeviceLabel(`${m.nama_perangkat.includes(m.kode_perangkat) ? m.nama_perangkat : `${m.nama_perangkat} (${m.kode_perangkat})`}`);
+    setSessionMode(mode);
+    setOwnerSubtitle(
+      mode === 'demo'
+        ? `Mode Demo • ${m.kode_perangkat}`
+        : m.email_owner || `Outlet ${m.kode_perangkat}`
+    );
   }, [pathname]);
+
+  const handleLogout = async () => {
+    await authService.signOut();
+    router.replace('/masuk');
+  };
 
   const navItems = [
     {
@@ -64,6 +81,12 @@ export function Sidebar() {
       href: '/staf',
       icon: Users,
       active: pathname.startsWith('/staf'),
+    },
+    {
+      label: 'Pengaturan Toko',
+      href: '/pengaturan',
+      icon: Settings,
+      active: pathname.startsWith('/pengaturan'),
     },
   ];
 
@@ -113,50 +136,107 @@ export function Sidebar() {
         })}
       </nav>
 
-      {/* Info Toko Kasir Aktif */}
-      <Link
-        href="/daftar"
-        title="Daftar Toko Baru (Simulasi Onboarding Owner)"
+      {/* Info Toko Kasir Aktif & Tombol Keluar */}
+      <div
         style={{
-          padding: '16px',
+          padding: '14px 16px',
           borderTop: '1px solid rgba(255, 255, 255, 0.08)',
           display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          textDecoration: 'none',
+          flexDirection: 'column',
+          gap: 10,
         }}
       >
-        <div
-          style={{
-            width: 32,
-            height: 32,
-            borderRadius: '50%',
-            background: 'rgba(255, 255, 255, 0.1)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#FFFFFF',
-            flexShrink: 0,
-          }}
-        >
-          <Store size={16} />
-        </div>
-        <div style={{ overflow: 'hidden' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div
             style={{
-              fontSize: 12,
-              fontWeight: 600,
+              width: 32,
+              height: 32,
+              borderRadius: '50%',
+              background: 'rgba(255, 255, 255, 0.1)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               color: '#FFFFFF',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
+              flexShrink: 0,
             }}
           >
-            {storeName}
+            <Store size={16} />
           </div>
-          <div style={{ fontSize: 10, color: 'rgba(255, 255, 255, 0.5)' }}>{deviceLabel}</div>
+          <div style={{ overflow: 'hidden', flex: 1 }}>
+            <div
+              style={{
+                fontSize: 12,
+                fontWeight: 600,
+                color: '#FFFFFF',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {storeName}
+            </div>
+            <div
+              style={{
+                fontSize: 10,
+                color: sessionMode === 'demo' ? '#FBBF24' : 'rgba(255, 255, 255, 0.55)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {ownerSubtitle}
+            </div>
+          </div>
         </div>
-      </Link>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {sessionMode === 'demo' && (
+            <Link
+              href="/daftar"
+              style={{
+                flex: 1,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 5,
+                padding: '6px 8px',
+                borderRadius: 8,
+                background: 'var(--color-enamel-600)',
+                color: '#FFFFFF',
+                fontSize: 11,
+                fontWeight: 600,
+                textDecoration: 'none',
+              }}
+            >
+              <PlusCircle size={13} />
+              <span>Daftar Toko Asli</span>
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={handleLogout}
+            style={{
+              flex: sessionMode === 'demo' ? 0 : 1,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              padding: '6px 10px',
+              borderRadius: 8,
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              background: 'rgba(255, 255, 255, 0.06)',
+              color: 'rgba(255, 255, 255, 0.85)',
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+            title="Keluar dari sesi Backoffice"
+          >
+            <LogOut size={13} />
+            <span>{sessionMode === 'demo' ? 'Keluar' : 'Keluar Akun'}</span>
+          </button>
+        </div>
+      </div>
     </aside>
   );
 }

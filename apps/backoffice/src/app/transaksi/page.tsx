@@ -21,17 +21,30 @@ import {
   backofficeTransactionService,
   type BackofficeTransaction,
 } from '../../services/transactionService';
+import { authService } from '../../services/authService';
+import {
+  DATE_PERIOD_OPTIONS,
+  isIsoInDatePeriod,
+  type DatePeriodPreset,
+} from '../../services/dateFilter';
 
 export default function TransaksiPage() {
   const [transactions, setTransactions] = useState<BackofficeTransaction[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [methodFilter, setMethodFilter] = useState<'all' | 'tunai' | 'qris'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'selesai' | 'void'>('all');
+  const [periodPreset, setPeriodPreset] = useState<DatePeriodPreset>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
   const [selectedTx, setSelectedTx] = useState<BackofficeTransaction | null>(null);
   const [toast, setToast] = useState('');
   const [cloudLive, setCloudLive] = useState(false);
+  const [isDemoMode, setIsDemoMode] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const loadData = () => {
     setTransactions(backofficeTransactionService.getTransactions());
+    setIsDemoMode(authService.getSessionMode() === 'demo');
   };
 
   useEffect(() => {
@@ -55,7 +68,9 @@ export default function TransaksiPage() {
 
   const filtered = useMemo(() => {
     return transactions.filter((tx) => {
+      const matchPeriod = isIsoInDatePeriod(tx.waktu_client, periodPreset, customStart, customEnd);
       const matchMethod = methodFilter === 'all' || tx.metode_bayar === methodFilter;
+      const matchStatus = statusFilter === 'all' || tx.status === statusFilter;
       const q = searchQuery.trim().toLowerCase();
       const matchSearch =
         !q ||
@@ -63,19 +78,21 @@ export default function TransaksiPage() {
         tx.kasir_nama.toLowerCase().includes(q) ||
         tx.id.toLowerCase().includes(q) ||
         tx.items.some((item) => item.nama_produk.toLowerCase().includes(q));
-      return matchMethod && matchSearch;
+      return matchPeriod && matchMethod && matchStatus && matchSearch;
     });
-  }, [transactions, methodFilter, searchQuery]);
+  }, [transactions, periodPreset, customStart, customEnd, methodFilter, statusFilter, searchQuery]);
 
   const summary = useMemo(() => {
-    const omzet = filtered.reduce((s, t) => s + t.total, 0);
-    const tunai = filtered
+    const valid = filtered.filter((t) => t.status === 'selesai');
+    const voided = filtered.filter((t) => t.status === 'void');
+    const omzet = valid.reduce((s, t) => s + t.total, 0);
+    const tunai = valid
       .filter((t) => t.metode_bayar === 'tunai')
       .reduce((s, t) => s + t.total, 0);
-    const qris = filtered
+    const qris = valid
       .filter((t) => t.metode_bayar === 'qris')
       .reduce((s, t) => s + t.total, 0);
-    return { count: filtered.length, omzet, tunai, qris };
+    return { count: valid.length, voidCount: voided.length, omzet, tunai, qris };
   }, [filtered]);
 
   const handleSimulateSync = () => {
@@ -83,6 +100,16 @@ export default function TransaksiPage() {
     loadData();
     setToast(`Batch sync masuk: ${incoming.nomor_struk} (${formatRupiahFull(incoming.total)})`);
     setTimeout(() => setToast(''), 3500);
+  };
+
+  const handleRefreshCloud = async () => {
+    setIsRefreshing(true);
+    const res = await backofficeTransactionService.fetchTransactionsFromSupabase();
+    setTransactions(res.transactions);
+    setCloudLive(res.connected);
+    setIsRefreshing(false);
+    setToast('Daftar transaksi disegarkan dari Supabase.');
+    setTimeout(() => setToast(''), 3000);
   };
 
   const formatDateTime = (iso: string) => {
@@ -126,15 +153,28 @@ export default function TransaksiPage() {
               </span>
             )}
           </div>
-          <button
-            type="button"
-            className="bo-btn bo-btn-secondary"
-            onClick={handleSimulateSync}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-          >
-            <RefreshCw size={14} />
-            <span>Simulasi Sync Masuk (D1)</span>
-          </button>
+          {isDemoMode ? (
+            <button
+              type="button"
+              className="bo-btn bo-btn-secondary"
+              onClick={handleSimulateSync}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <RefreshCw size={14} />
+              <span>Simulasi Sync Masuk (D1)</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="bo-btn bo-btn-secondary"
+              onClick={handleRefreshCloud}
+              disabled={isRefreshing}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <RefreshCw size={14} />
+              <span>{isRefreshing ? 'Menyegarkan...' : 'Segarkan Data'}</span>
+            </button>
+          )}
         </header>
 
         <div className="bo-content">
@@ -167,7 +207,7 @@ export default function TransaksiPage() {
                 {formatRupiahFull(summary.omzet)}
               </div>
               <div className="bo-stat-change" style={{ color: 'var(--color-muted-foreground)' }}>
-                {summary.count} struk tercatat
+                {summary.count} transaksi sah{summary.voidCount > 0 ? ` • ${summary.voidCount} VOID` : ''}
               </div>
             </div>
             <div className="bo-stat-card">
@@ -202,6 +242,40 @@ export default function TransaksiPage() {
             </div>
           </div>
 
+          {/* Period Filter Bar */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+            {DATE_PERIOD_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`bo-btn ${periodPreset === opt.value ? 'bo-btn-primary' : 'bo-btn-secondary'}`}
+                style={{ padding: '5px 12px', borderRadius: 999, fontSize: 12 }}
+                onClick={() => setPeriodPreset(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+            {periodPreset === 'custom' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <input
+                  type="date"
+                  className="bo-form-input"
+                  style={{ height: 34, width: 'auto', fontSize: 12 }}
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                />
+                <span style={{ fontSize: 12, color: 'var(--color-muted-foreground)' }}>s/d</span>
+                <input
+                  type="date"
+                  className="bo-form-input"
+                  style={{ height: 34, width: 'auto', fontSize: 12 }}
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+
           {/* Search & Filter */}
           <div className="bo-action-bar">
             <div className="bo-search-box" style={{ flex: 1, maxWidth: 380 }}>
@@ -225,6 +299,18 @@ export default function TransaksiPage() {
               <option value="tunai">Tunai</option>
               <option value="qris">QRIS</option>
             </select>
+
+            <select
+              className="bo-select"
+              style={{ width: 'auto', minWidth: 150 }}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | 'selesai' | 'void')}
+              aria-label="Filter Status Transaksi"
+            >
+              <option value="all">Semua Status</option>
+              <option value="selesai">Selesai</option>
+              <option value="void">VOID (Dibatalkan)</option>
+            </select>
           </div>
 
           {/* Table */}
@@ -237,6 +323,7 @@ export default function TransaksiPage() {
                   <th>Kasir</th>
                   <th>Item Pesanan (Snapshot)</th>
                   <th>Metode</th>
+                  <th>Status</th>
                   <th style={{ textAlign: 'right' }}>Total</th>
                   <th style={{ textAlign: 'right' }}>Detail</th>
                 </tr>
@@ -244,7 +331,7 @@ export default function TransaksiPage() {
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: 36, color: 'var(--color-muted-foreground)' }}>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: 36, color: 'var(--color-muted-foreground)' }}>
                       <Receipt size={26} style={{ opacity: 0.4, marginBottom: 6 }} />
                       <div>Tidak ada transaksi yang sesuai filter.</div>
                     </td>
@@ -252,8 +339,9 @@ export default function TransaksiPage() {
                 ) : (
                   filtered.map((tx) => {
                     const totalQty = tx.items.reduce((s, i) => s + i.qty, 0);
+                    const isVoid = tx.status === 'void';
                     return (
-                      <tr key={tx.id}>
+                      <tr key={tx.id} style={{ opacity: isVoid ? 0.72 : 1 }}>
                         <td>
                           <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
                             {tx.nomor_struk}
@@ -290,7 +378,22 @@ export default function TransaksiPage() {
                             {tx.metode_bayar === 'tunai' ? 'Tunai' : 'QRIS'}
                           </span>
                         </td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+                        <td>
+                          {isVoid ? (
+                            <span className="bo-badge bo-badge--error">VOID</span>
+                          ) : (
+                            <span className="bo-badge bo-badge--success">Selesai</span>
+                          )}
+                        </td>
+                        <td
+                          style={{
+                            textAlign: 'right',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: 700,
+                            textDecoration: isVoid ? 'line-through' : 'none',
+                            color: isVoid ? 'var(--color-muted-foreground)' : 'inherit',
+                          }}
+                        >
                           {formatRupiahFull(tx.total)}
                         </td>
                         <td style={{ textAlign: 'right' }}>
@@ -364,6 +467,31 @@ export default function TransaksiPage() {
                   <div style={{ fontWeight: 600, marginTop: 2 }}>{formatDateTime(selectedTx.waktu_server)}</div>
                 </div>
               </div>
+
+              {selectedTx.status === 'void' && (
+                <div
+                  style={{
+                    padding: 12,
+                    borderRadius: 8,
+                    background: 'rgba(184, 80, 75, 0.08)',
+                    border: '1px solid rgba(184, 80, 75, 0.3)',
+                    color: 'var(--color-status-gagal)',
+                    fontSize: 12,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ fontWeight: 700 }}>TRANSAKSI DIBATALKAN (VOID)</div>
+                  <div>
+                    <strong>Alasan:</strong> {selectedTx.void_alasan || 'Dibatalkan oleh Owner'}
+                  </div>
+                  <div>
+                    <strong>Disetujui Oleh:</strong> {selectedTx.void_oleh || 'Owner'}
+                    {selectedTx.void_pada ? ` • ${formatDateTime(selectedTx.void_pada)}` : ''}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8 }}>

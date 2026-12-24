@@ -1898,14 +1898,16 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .qris-badge {
-  position: absolute;
-  top: 8px;
-  background: #EF4444;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-status-gagal);
   color: #FFFFFF;
   font-size: 10px;
   font-weight: 800;
-  padding: 2px 8px;
-  border-radius: 4px;
+  letter-spacing: 0.4px;
+  padding: 3px 10px;
+  border-radius: 999px;
 }
 
 /* === RESPONSIVE TWEAKS UNTUK IPAD & LAPTOP === */
@@ -2179,12 +2181,170 @@ h1, h2, h3, h4, h5, h6 {
 .bo-page-container {
   height: 100vh;
   height: 100dvh;
+  padding-left: 240px;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   background: var(--color-latar);
   display: flex;
   flex-direction: column;
+}
+
+/* Sidebar terintegrasi di halaman Manajemen Kasir (seragam dengan Backoffice) */
+.kasir-bo-sidebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 240px;
+  min-width: 240px;
+  background: var(--color-enamel-900);
+  color: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  z-index: 40;
+  transition: transform 200ms ease-out;
+}
+
+.kasir-bo-sidebar-header {
+  padding: 20px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.kasir-bo-sidebar-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--color-enamel-600);
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-heading);
+  font-weight: 800;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+.kasir-bo-sidebar-nav {
+  flex: 1;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.kasir-bo-nav-section {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.4);
+  padding: 14px 12px 6px;
+}
+
+.kasir-bo-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  transition: all 140ms ease;
+}
+
+.kasir-bo-nav-link:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.kasir-bo-nav-link.active {
+  background: rgba(255, 255, 255, 0.13);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.kasir-bo-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  min-height: 56px;
+  background: var(--color-kertas);
+  border-bottom: 1px solid var(--color-garis);
+  padding: 8px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kasir-bo-menu-btn,
+.kasir-bo-close-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.kasir-bo-menu-btn {
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--color-garis);
+  background: var(--color-latar);
+  color: var(--color-enamel-900);
+}
+
+.kasir-bo-close-btn {
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+}
+
+.kasir-bo-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(22, 52, 58, 0.45);
+  z-index: 35;
+}
+
+@media (max-width: 900px) {
+  .bo-page-container {
+    padding-left: 0;
+  }
+
+  .kasir-bo-sidebar {
+    transform: translateX(-100%);
+  }
+
+  .kasir-bo-sidebar.open {
+    transform: translateX(0);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+  }
+
+  .kasir-bo-topbar {
+    padding: 8px 16px;
+  }
+
+  .kasir-bo-menu-btn,
+  .kasir-bo-close-btn {
+    display: inline-flex;
+  }
 }
 
 .bo-page-container::-webkit-scrollbar {

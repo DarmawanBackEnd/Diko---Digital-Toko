@@ -23,7 +23,6 @@ import {
   AlertTriangle,
   ChevronRight,
   ChevronDown,
-  SlidersHorizontal,
   Package,
   Receipt,
   BarChart3,
@@ -32,6 +31,8 @@ import {
   PlayCircle,
   Pencil,
   Lock,
+  RefreshCw,
+  Printer,
 } from 'lucide-react';
 import { formatRupiah, type ItemKeranjang } from '@kasir-pintar/core';
 import { useAuthStore, getRolePermissions } from '../stores/authStore';
@@ -45,6 +46,7 @@ import { OutboxDrawer } from '../components/OutboxDrawer';
 import { catalogService } from '../services/catalogService';
 import { transactionService } from '../services/transactionService';
 import { warehouseService } from '../services/warehouseService';
+import { kasirStaffService } from '../services/staffService';
 
 export function CashierPage() {
   const navigate = useNavigate();
@@ -114,8 +116,6 @@ export function CashierPage() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [selectedProductForVariant, setSelectedProductForVariant] = useState<ProductItem | null>(null);
   const [receiptData, setReceiptData] = useState<ReceiptData | null>(null);
-  const [showDiscountModal, setShowDiscountModal] = useState(false);
-  const [customDiscountInput, setCustomDiscountInput] = useState('');
   const [showProfileMenu, setShowProfileMenu] = useState(false);
 
   const showQuickToast = useCallback((msg: string) => {
@@ -136,14 +136,23 @@ export function CashierPage() {
   const isOfflineMode = useShiftStore((state) => state.isOfflineMode);
   const refreshSyncStatus = useShiftStore((state) => state.refreshSyncStatus);
 
-  // Deteksi perubahan jaringan nyata & auto-flush outbox ke Supabase saat online (background non-blocking)
+  // Deteksi perubahan jaringan nyata & auto-flush outbox + tarik katalog & stok 1-arah (non-blocking)
   useEffect(() => {
     refreshSyncStatus();
     const runBackgroundSync = () => {
-      if (!transactionService.isOfflineMode() && transactionService.getPendingOutbox().length > 0) {
-        void transactionService.flushOutboxAsync().then(() => {
-          refreshSyncStatus();
+      if (!transactionService.isOfflineMode()) {
+        if (transactionService.getPendingOutbox().length > 0) {
+          void transactionService.flushOutboxAsync().then(() => {
+            refreshSyncStatus();
+          });
+        }
+        void catalogService.syncFromSupabaseAsync().then((r) => {
+          if (r.synced) refreshCatalog();
         });
+        void warehouseService.syncFromSupabaseAsync().then((r) => {
+          if (r.synced) setStockMap(warehouseService.getStokMap());
+        });
+        void kasirStaffService.syncFromSupabaseAsync();
       }
     };
     runBackgroundSync();
@@ -157,12 +166,18 @@ export function CashierPage() {
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    const unsubscribeStock = warehouseService.subscribeStockRealtime(() => {
+      void warehouseService.syncFromSupabaseAsync().then((r) => {
+        if (r.synced) setStockMap(warehouseService.getStokMap());
+      });
+    });
     return () => {
       clearInterval(interval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      unsubscribeStock();
     };
-  }, [refreshSyncStatus]);
+  }, [refreshSyncStatus, refreshCatalog]);
 
   const items = useCartStore((state) => state.items);
   const diskonTransaksi = useCartStore((state) => state.diskonTransaksi);
@@ -172,7 +187,6 @@ export function CashierPage() {
   const updateQty = useCartStore((state) => state.updateQty);
   const updateItemDiskon = useCartStore((state) => state.updateItemDiskon);
   const updateItemNote = useCartStore((state) => state.updateItemNote);
-  const setDiskonTransaksi = useCartStore((state) => state.setDiskonTransaksi);
   const holdCurrentOrder = useCartStore((state) => state.holdCurrentOrder);
   const resumeHeldOrder = useCartStore((state) => state.resumeHeldOrder);
   const deleteHeldOrder = useCartStore((state) => state.deleteHeldOrder);
@@ -357,6 +371,19 @@ export function CashierPage() {
     setShowOutbox(true);
   };
 
+  const handleSyncCatalogNow = async () => {
+    const [res] = await Promise.all([
+      catalogService.syncFromSupabaseAsync(),
+      kasirStaffService.syncFromSupabaseAsync(),
+    ]);
+    if (res.synced) {
+      refreshCatalog();
+      showQuickToast(`Katalog & pengaturan toko diperbarui: ${res.productCount} menu siap offline`);
+    } else {
+      showQuickToast('Perangkat sedang offline — tidak dapat menarik menu');
+    }
+  };
+
   const subtotal = getSubtotal();
   const total = getTotal();
   const itemCount = getItemCount();
@@ -445,6 +472,16 @@ export function CashierPage() {
               <Users size={22} />
             </button>
           )}
+
+          <button
+            type="button"
+            className="sidebar-btn"
+            title="Pengaturan & Simulator Printer 58mm"
+            onClick={() => navigate('/printer')}
+            aria-label="Printer 58mm"
+          >
+            <Printer size={22} />
+          </button>
         </aside>
 
         {/* Area Konten Utama */}
@@ -663,6 +700,19 @@ export function CashierPage() {
                     </button>
                   )}
 
+                  <button
+                    type="button"
+                    className="profile-dropdown-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      navigate('/printer');
+                    }}
+                  >
+                    <Printer size={16} />
+                    <span>Pengaturan Printer 58mm</span>
+                  </button>
+
                   <div style={{ height: 1, background: 'var(--color-border)', margin: '4px 0' }} />
 
                   <button
@@ -696,10 +746,29 @@ export function CashierPage() {
                     ref={searchInputRef}
                     type="text"
                     className="search-input"
-                    placeholder="Cari produk atau SKU..."
+                    placeholder="Cari produk atau scan/ketik SKU lalu Enter..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    aria-label="Cari produk"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && searchQuery.trim()) {
+                        const q = searchQuery.trim().toLowerCase();
+                        const exactSku = productsList.find(
+                          (p) => p.sku && p.sku.trim().toLowerCase() === q
+                        );
+                        const match =
+                          exactSku || (filteredProducts.length === 1 ? filteredProducts[0] : undefined);
+                        if (match) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleProductClick(match);
+                          setSearchQuery('');
+                          if (!match.variants || match.variants.length === 0) {
+                            showQuickToast(`Masuk keranjang: ${match.nama}`);
+                          }
+                        }
+                      }
+                    }}
+                    aria-label="Cari produk atau scan SKU"
                     style={{ height: 40, borderRadius: 'var(--radius-lg)' }}
                   />
                   {searchQuery ? (
@@ -747,7 +816,33 @@ export function CashierPage() {
 
               {/* Grid Produk — presisi 2 kolom di mobile, 3-5 kolom di tablet/laptop */}
               <div className="catalog-grid-wrapper">
-                {filteredProducts.length === 0 ? (
+                {productsList.length === 0 ? (
+                  <div className="catalog-empty" style={{ textAlign: 'center', padding: 'var(--space-3xl) 16px' }}>
+                    <p style={{ fontWeight: 700, fontSize: 'var(--text-lg)', color: 'var(--color-enamel-900)' }}>
+                      Belum Ada Menu di Perangkat Ini
+                    </p>
+                    <p style={{ color: 'var(--color-muted-foreground)', marginTop: 6, fontSize: 'var(--text-sm)', maxWidth: 420, marginInline: 'auto' }}>
+                      Tambahkan menu produk di Backoffice → Manajemen Menu, lalu klik tombol di bawah untuk mengunduhnya ke kasir.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleSyncCatalogNow}
+                      style={{
+                        marginTop: 14,
+                        minHeight: 44,
+                        padding: '0 18px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        background: 'var(--color-enamel-600)',
+                      }}
+                    >
+                      <RefreshCw size={15} />
+                      <span>Sinkronisasi Menu dari Backoffice</span>
+                    </button>
+                  </div>
+                ) : filteredProducts.length === 0 ? (
                   <div className="catalog-empty" style={{ textAlign: 'center', padding: 'var(--space-3xl) 0' }}>
                     <p style={{ fontWeight: 600, fontSize: 'var(--text-lg)' }}>Produk tidak ditemukan</p>
                     <p style={{ color: 'var(--color-muted-foreground)', marginTop: 4, fontSize: 'var(--text-sm)' }}>
@@ -1037,21 +1132,14 @@ export function CashierPage() {
                   <span className="summary-value">{formatRupiah(subtotal)}</span>
                 </div>
 
-                <div className="summary-row">
-                  <button
-                    type="button"
-                    className="summary-discount-btn"
-                    onClick={() => setShowDiscountModal(true)}
-                  >
-                    <SlidersHorizontal size={13} />
-                    <span>{diskonTransaksi > 0 ? 'Ubah Diskon' : '+ Diskon Transaksi'}</span>
-                  </button>
-                  {diskonTransaksi > 0 && (
+                {diskonTransaksi > 0 && (
+                  <div className="summary-row">
+                    <span className="summary-label">Diskon Transaksi</span>
                     <span className="summary-value" style={{ color: 'var(--color-destructive)' }}>
                       -{formatRupiah(diskonTransaksi)}
                     </span>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 <div className="summary-total">
                   <span className="summary-total-label">TOTAL</span>
@@ -1435,70 +1523,6 @@ export function CashierPage() {
         >
           <CheckCircle2 size={15} color="#4ADE80" />
           <span>{toastMsg}</span>
-        </div>
-      )}
-
-      {/* Modal Diskon Transaksi */}
-      {showDiscountModal && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" onClick={() => setShowDiscountModal(false)}>
-          <div className="modal" style={{ maxWidth: 360 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 className="modal-title">Diskon Transaksi</h3>
-              <button type="button" className="modal-close" onClick={() => setShowDiscountModal(false)}>
-                <X size={16} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-sm)', marginBottom: 'var(--space-md)' }}>
-                {[5000, 10000, 15000, 20000].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => {
-                      setDiskonTransaksi(d);
-                      setShowDiscountModal(false);
-                    }}
-                  >
-                    Potongan {formatRupiah(d)}
-                  </button>
-                ))}
-              </div>
-              <div className="form-group">
-                <label className="form-label">Atau Nominal Kustom (Rp):</label>
-                <input
-                  type="number"
-                  className="form-input"
-                  placeholder="Contoh: 7500"
-                  value={customDiscountInput}
-                  onChange={(e) => setCustomDiscountInput(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => {
-                  setDiskonTransaksi(0);
-                  setShowDiscountModal(false);
-                }}
-              >
-                Hapus Diskon
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  const val = parseInt(customDiscountInput, 10) || 0;
-                  setDiskonTransaksi(val);
-                  setShowDiscountModal(false);
-                }}
-              >
-                Terapkan
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </>

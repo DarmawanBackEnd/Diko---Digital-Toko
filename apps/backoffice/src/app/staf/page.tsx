@@ -124,7 +124,7 @@ export default function StafPage() {
     setFormError('');
   };
 
-  const handleSaveStaff = (e: React.FormEvent) => {
+  const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
 
@@ -140,7 +140,12 @@ export default function StafPage() {
       }
       loadData();
       resetForm();
-      showToast(`Profil ${res.staff.nama} diperbarui dan siap disinkronkan ke perangkat kasir.`);
+      const cloud = await backofficeStaffService.syncStaffToSupabaseAsync(res.staff);
+      showToast(
+        cloud.error
+          ? `Tersimpan lokal, gagal sync ke Supabase: ${cloud.error}`
+          : `Profil ${res.staff.nama} diperbarui & tersinkron ke perangkat kasir.`
+      );
       return;
     }
 
@@ -158,18 +163,26 @@ export default function StafPage() {
 
     loadData();
     resetForm();
+    const cloud = await backofficeStaffService.syncStaffToSupabaseAsync(res.staff);
     showToast(
-      `Staf baru ${res.staff.nama} (${backofficeStaffService.getRoleLabel(res.staff.peran)}) ditambahkan.`
+      cloud.error
+        ? `Staf tersimpan lokal, gagal sync ke Supabase: ${cloud.error}`
+        : `Staf baru ${res.staff.nama} (${backofficeStaffService.getRoleLabel(res.staff.peran)}) ditambahkan & tersinkron ke Supabase.`
     );
   };
 
-  const handleToggleActive = (stf: StaffMember) => {
+  const handleToggleActive = async (stf: StaffMember) => {
     const res = backofficeStaffService.updateStaff(stf.id, { aktif: !stf.aktif });
     if (!res.ok) {
       showToast(res.error);
       return;
     }
     loadData();
+    const cloud = await backofficeStaffService.syncStaffToSupabaseAsync(res.staff);
+    if (cloud.error) {
+      showToast(`Status lokal berubah, gagal sync: ${cloud.error}`);
+      return;
+    }
     showToast(
       res.staff.aktif
         ? `${res.staff.nama} diaktifkan kembali pada layar PIN kasir.`
@@ -187,10 +200,15 @@ export default function StafPage() {
     }
   };
 
-  const handleRegenerateCode = () => {
+  const handleRegenerateCode = async () => {
     const updated = backofficeStaffService.regeneratePairingCode();
     setMerchant(updated);
-    showToast(`Kode pairing baru diterbitkan: ${updated.kode_pairing}`);
+    const cloud = await backofficeStaffService.syncPairingCodeToSupabaseAsync(updated.kode_pairing);
+    showToast(
+      cloud.error
+        ? `Kode baru ${updated.kode_pairing} tersimpan lokal, gagal sync: ${cloud.error}`
+        : `Kode pairing baru diterbitkan & tersinkron: ${updated.kode_pairing}`
+    );
   };
 
   const permPreview = ROLE_PERMISSIONS_PREVIEW[formPeran];

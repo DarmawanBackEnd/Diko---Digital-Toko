@@ -4,7 +4,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import { AdminNavbar } from '../components/AdminNavbar';
 import { catalogService, ProductWithDetails } from '../services/catalogService';
-import { Kategori, formatRupiahFull } from '@kasir-pintar/core';
+import { warehouseService } from '../services/warehouseService';
+import { Kategori, formatRupiahFull, generateAutoSku } from '@kasir-pintar/core';
 import {
   Search,
   Plus,
@@ -15,6 +16,7 @@ import {
   X,
   AlertCircle,
   Boxes,
+  RefreshCw,
 } from 'lucide-react';
 
 interface VariantInput {
@@ -39,8 +41,10 @@ export function MenuPage() {
   const [formNama, setFormNama] = useState<string>('');
   const [formKategoriId, setFormKategoriId] = useState<string>('');
   const [formSku, setFormSku] = useState<string>('');
+  const [isSkuManual, setIsSkuManual] = useState<boolean>(false);
   const [formHarga, setFormHarga] = useState<number>(0);
   const [formLacakStok, setFormLacakStok] = useState<boolean>(false);
+  const [formStokAwal, setFormStokAwal] = useState<number>(0);
   const [formVariants, setFormVariants] = useState<VariantInput[]>([]);
   const [formError, setFormError] = useState<string>('');
 
@@ -66,6 +70,11 @@ export function MenuPage() {
 
   useEffect(() => {
     loadData();
+    void catalogService.syncFromSupabaseAsync().then((res) => {
+      if (res.synced) {
+        loadData();
+      }
+    });
   }, []);
 
   // Filtered products
@@ -79,6 +88,14 @@ export function MenuPage() {
     });
   }, [products, selectedCategory, searchQuery]);
 
+  const computeAutoSku = (nama: string, katId: string, excludeProductId?: string): string => {
+    const katName = categories.find((c) => c.id === katId)?.nama || null;
+    const existing = products
+      .filter((p) => p.id !== excludeProductId)
+      .map((p) => p.sku);
+    return generateAutoSku(nama, katName, existing);
+  };
+
   // Handle Open Create / Edit Modal
   const handleOpenProductModal = (product?: ProductWithDetails) => {
     setFormError('');
@@ -87,8 +104,10 @@ export function MenuPage() {
       setFormNama(product.nama);
       setFormKategoriId(product.kategori_id || '');
       setFormSku(product.sku || '');
+      setIsSkuManual(Boolean(product.sku));
       setFormHarga(product.harga);
       setFormLacakStok(product.lacak_stok);
+      setFormStokAwal(0);
       setFormVariants(
         (product.variants || []).map((v) => ({
           id: v.id,
@@ -101,8 +120,10 @@ export function MenuPage() {
       setFormNama('');
       setFormKategoriId(categories[0]?.id || '');
       setFormSku('');
+      setIsSkuManual(false);
       setFormHarga(10000);
       setFormLacakStok(true);
+      setFormStokAwal(0);
       setFormVariants([]);
     }
     setShowProductModal(true);
@@ -115,21 +136,38 @@ export function MenuPage() {
       setFormError('Nama produk wajib diisi.');
       return;
     }
-    if (formHarga < 0) {
-      setFormError('Harga tidak boleh negatif.');
+    if (formHarga <= 0) {
+      setFormError('Harga jual produk harus lebih dari 0.');
       return;
     }
 
     try {
-      catalogService.saveProduct({
+      const finalSku =
+        formSku.trim().toUpperCase() || computeAutoSku(formNama.trim(), formKategoriId, editingProduct?.id);
+
+      const saved = catalogService.saveProduct({
         id: editingProduct?.id,
         nama: formNama.trim(),
         kategori_id: formKategoriId || null,
-        sku: formSku.trim() || null,
+        sku: finalSku,
         harga: Math.round(Number(formHarga)),
         lacak_stok: formLacakStok,
         variants: formVariants.filter((v) => v.nama.trim().length > 0),
       });
+
+      if (!editingProduct && formLacakStok && formStokAwal > 0) {
+        const warehouses = warehouseService.getGudang();
+        const targetWh = warehouses[0];
+        if (targetWh) {
+          warehouseService.catatStokMasuk({
+            produk_id: saved.id,
+            gudang_id: targetWh.id,
+            qty: Math.round(formStokAwal),
+            nomor_referensi: 'STOK-AWAL',
+            catatan: 'Stok awal saat tambah menu baru',
+          });
+        }
+      }
 
       showToast(editingProduct ? 'Produk berhasil diperbarui!' : 'Produk baru berhasil ditambahkan!');
       setShowProductModal(false);
@@ -466,7 +504,13 @@ export function MenuPage() {
                     className="bo-form-input"
                     placeholder="Contoh: Kopi Susu Aren Spesial"
                     value={formNama}
-                    onChange={(e) => setFormNama(e.target.value)}
+                    onChange={(e) => {
+                      const nextNama = e.target.value;
+                      setFormNama(nextNama);
+                      if (!editingProduct && !isSkuManual) {
+                        setFormSku(nextNama.trim() ? computeAutoSku(nextNama, formKategoriId) : '');
+                      }
+                    }}
                     required
                   />
                 </div>
@@ -477,7 +521,13 @@ export function MenuPage() {
                     <select
                       className="bo-select"
                       value={formKategoriId}
-                      onChange={(e) => setFormKategoriId(e.target.value)}
+                      onChange={(e) => {
+                        const nextKat = e.target.value;
+                        setFormKategoriId(nextKat);
+                        if (!editingProduct && !isSkuManual && formNama.trim()) {
+                          setFormSku(computeAutoSku(formNama, nextKat));
+                        }
+                      }}
                     >
                       <option value="">-- Pilih Kategori --</option>
                       {categories.map((c) => (
@@ -489,14 +539,35 @@ export function MenuPage() {
                   </div>
 
                   <div className="bo-form-group">
-                    <label className="bo-form-label">Kode SKU / Barcode</label>
-                    <input
-                      type="text"
-                      className="bo-form-input"
-                      placeholder="Contoh: KOP-001"
-                      value={formSku}
-                      onChange={(e) => setFormSku(e.target.value)}
-                    />
+                    <label className="bo-form-label">Kode SKU (Otomatis / Custom)</label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="text"
+                        className="bo-form-input"
+                        style={{ flex: 1, fontFamily: 'var(--font-mono)' }}
+                        placeholder="Otomatis dari nama"
+                        value={formSku}
+                        onChange={(e) => {
+                          setIsSkuManual(e.target.value.trim().length > 0);
+                          setFormSku(e.target.value.toUpperCase());
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="bo-btn bo-btn-secondary"
+                        style={{ padding: '0 10px', fontSize: 11.5, whiteSpace: 'nowrap' }}
+                        onClick={() => {
+                          setIsSkuManual(false);
+                          setFormSku(
+                            computeAutoSku(formNama || 'Menu', formKategoriId, editingProduct?.id)
+                          );
+                        }}
+                        title="Generate ulang SKU otomatis"
+                      >
+                        <RefreshCw size={12} />
+                        <span>Auto</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -507,6 +578,8 @@ export function MenuPage() {
                       type="number"
                       className="bo-form-input"
                       placeholder="20000"
+                      min="1"
+                      step="1"
                       value={formHarga || ''}
                       onChange={(e) => setFormHarga(Number(e.target.value))}
                       required
@@ -525,6 +598,25 @@ export function MenuPage() {
                     </label>
                   </div>
                 </div>
+
+                {!editingProduct && formLacakStok && (
+                  <div className="bo-form-group">
+                    <label className="bo-form-label" htmlFor="kasir-menu-stok-awal">
+                      Stok Awal di Gudang (Opsional)
+                    </label>
+                    <input
+                      id="kasir-menu-stok-awal"
+                      type="number"
+                      className="bo-form-input"
+                      style={{ maxWidth: 220 }}
+                      min="0"
+                      step="1"
+                      placeholder="0"
+                      value={formStokAwal || ''}
+                      onChange={(e) => setFormStokAwal(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                    />
+                  </div>
+                )}
 
                 {/* Varian Builder */}
                 <div style={{ marginTop: 12 }}>
@@ -568,6 +660,7 @@ export function MenuPage() {
                               type="number"
                               className="bo-form-input"
                               placeholder="0"
+                              step="1"
                               value={v.selisih_harga || ''}
                               onChange={(e) => handleUpdateVariant(idx, 'selisih_harga', e.target.value)}
                             />

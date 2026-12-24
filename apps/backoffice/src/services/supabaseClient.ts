@@ -19,7 +19,7 @@ export function getSupabaseClient(): SupabaseClient | null {
   if (!supabaseUrl || !supabaseKey) return null;
   if (!cachedClient) {
     cachedClient = createClient(supabaseUrl, supabaseKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
     });
   }
   return cachedClient;

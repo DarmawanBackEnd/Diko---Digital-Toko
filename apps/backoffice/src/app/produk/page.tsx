@@ -6,7 +6,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { catalogService, ProductWithDetails } from '../../services/catalogService';
-import { Kategori, formatRupiahFull } from '@kasir-pintar/core';
+import { warehouseService } from '../../services/warehouseService';
+import { Kategori, formatRupiahFull, generateAutoSku } from '@kasir-pintar/core';
 import {
   Search,
   Plus,
@@ -17,6 +18,7 @@ import {
   X,
   AlertCircle,
   Boxes,
+  RefreshCw,
 } from 'lucide-react';
 
 interface VariantInput {
@@ -41,8 +43,10 @@ export default function ProdukPage() {
   const [formNama, setFormNama] = useState<string>('');
   const [formKategoriId, setFormKategoriId] = useState<string>('');
   const [formSku, setFormSku] = useState<string>('');
+  const [isSkuManual, setIsSkuManual] = useState<boolean>(false);
   const [formHarga, setFormHarga] = useState<number>(0);
   const [formLacakStok, setFormLacakStok] = useState<boolean>(false);
+  const [formStokAwal, setFormStokAwal] = useState<number>(0);
   const [formVariants, setFormVariants] = useState<VariantInput[]>([]);
   const [formError, setFormError] = useState<string>('');
 
@@ -53,6 +57,7 @@ export default function ProdukPage() {
 
   // Notification Toast
   const [toastMessage, setToastMessage] = useState<string>('');
+  const [cloudSynced, setCloudSynced] = useState<boolean>(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -68,6 +73,13 @@ export default function ProdukPage() {
 
   useEffect(() => {
     loadData();
+    void catalogService.fetchCatalogFromSupabaseAsync().then((res) => {
+      if (res.connected) {
+        setCategories(res.categories);
+        setProducts(res.products);
+        setCloudSynced(true);
+      }
+    });
   }, []);
 
   // Filtered products
@@ -81,6 +93,14 @@ export default function ProdukPage() {
     });
   }, [products, selectedCategory, searchQuery]);
 
+  const computeAutoSku = (nama: string, katId: string, excludeProductId?: string): string => {
+    const katName = categories.find((c) => c.id === katId)?.nama || null;
+    const existing = products
+      .filter((p) => p.id !== excludeProductId)
+      .map((p) => p.sku);
+    return generateAutoSku(nama, katName, existing);
+  };
+
   // Handle Open Create / Edit Modal
   const handleOpenProductModal = (product?: ProductWithDetails) => {
     setFormError('');
@@ -89,8 +109,10 @@ export default function ProdukPage() {
       setFormNama(product.nama);
       setFormKategoriId(product.kategori_id || '');
       setFormSku(product.sku || '');
+      setIsSkuManual(Boolean(product.sku));
       setFormHarga(product.harga);
       setFormLacakStok(product.lacak_stok);
+      setFormStokAwal(0);
       setFormVariants(
         (product.variants || []).map((v) => ({
           id: v.id,
@@ -99,12 +121,15 @@ export default function ProdukPage() {
         }))
       );
     } else {
+      const defaultCatId = categories[0]?.id || '';
       setEditingProduct(null);
       setFormNama('');
-      setFormKategoriId(categories[0]?.id || '');
+      setFormKategoriId(defaultCatId);
       setFormSku('');
+      setIsSkuManual(false);
       setFormHarga(15000);
       setFormLacakStok(false);
+      setFormStokAwal(0);
       setFormVariants([]);
     }
     setShowProductModal(true);
@@ -151,15 +176,33 @@ export default function ProdukPage() {
       }
     }
 
-    catalogService.saveProduct({
+    const finalSku =
+      formSku.trim().toUpperCase() || computeAutoSku(formNama.trim(), formKategoriId, editingProduct?.id);
+
+    const saved = catalogService.saveProduct({
       id: editingProduct?.id,
       nama: formNama.trim(),
       kategori_id: formKategoriId || null,
-      sku: formSku.trim() || null,
+      sku: finalSku,
       harga: formHarga,
       lacak_stok: formLacakStok,
       variants: formVariants,
     });
+
+    // Jika produk baru mengaktifkan lacak stok dan mengisi Stok Awal > 0, catat ke ledger pergerakan_stok
+    if (!editingProduct && formLacakStok && formStokAwal > 0) {
+      const warehouses = warehouseService.getGudang();
+      const targetWh = warehouses[0];
+      if (targetWh) {
+        warehouseService.catatStokMasuk({
+          produk_id: saved.id,
+          gudang_id: targetWh.id,
+          qty: Math.round(formStokAwal),
+          nomor_referensi: 'STOK-AWAL',
+          catatan: 'Stok awal saat tambah menu baru',
+        });
+      }
+    }
 
     loadData();
     setShowProductModal(false);
@@ -208,8 +251,26 @@ export default function ProdukPage() {
       <main className="bo-main">
         {/* Top Header */}
         <header className="bo-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <h1 className="bo-header-title">Manajemen Menu & Produk</h1>
+            {cloudSynced && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  background: 'rgba(5, 150, 105, 0.1)',
+                  color: '#059669',
+                }}
+              >
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#059669' }} />
+                Supabase Sync
+              </span>
+            )}
           </div>
           <div style={{ flex: 1 }} />
           <button
@@ -458,7 +519,15 @@ export default function ProdukPage() {
                       className="bo-form-input"
                       placeholder="Contoh: Kopi Susu Diko"
                       value={formNama}
-                      onChange={(e) => setFormNama(e.target.value)}
+                      onChange={(e) => {
+                        const nextNama = e.target.value;
+                        setFormNama(nextNama);
+                        if (!editingProduct && !isSkuManual) {
+                          setFormSku(
+                            nextNama.trim() ? computeAutoSku(nextNama, formKategoriId) : ''
+                          );
+                        }
+                      }}
                       required
                     />
                   </div>
@@ -468,7 +537,13 @@ export default function ProdukPage() {
                     <select
                       className="bo-select"
                       value={formKategoriId}
-                      onChange={(e) => setFormKategoriId(e.target.value)}
+                      onChange={(e) => {
+                        const nextKat = e.target.value;
+                        setFormKategoriId(nextKat);
+                        if (!editingProduct && !isSkuManual && formNama.trim()) {
+                          setFormSku(computeAutoSku(formNama, nextKat));
+                        }
+                      }}
                     >
                       {categories.map((c) => (
                         <option key={c.id} value={c.id}>
@@ -486,8 +561,8 @@ export default function ProdukPage() {
                       type="number"
                       className="bo-form-input"
                       placeholder="20000"
-                      min="100"
-                      step="500"
+                      min="1"
+                      step="1"
                       value={formHarga || ''}
                       onChange={(e) => setFormHarga(Number(e.target.value))}
                       required
@@ -495,18 +570,39 @@ export default function ProdukPage() {
                   </div>
 
                   <div className="bo-form-group">
-                    <label className="bo-form-label">SKU / Kode Menu (Opsional)</label>
-                    <input
-                      type="text"
-                      className="bo-form-input"
-                      placeholder="Contoh: KOP-01"
-                      value={formSku}
-                      onChange={(e) => setFormSku(e.target.value)}
-                    />
+                    <label className="bo-form-label">SKU / Kode Menu (Otomatis atau Custom)</label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="text"
+                        className="bo-form-input"
+                        style={{ flex: 1, fontFamily: 'var(--font-mono)' }}
+                        placeholder="Otomatis dari nama menu"
+                        value={formSku}
+                        onChange={(e) => {
+                          setIsSkuManual(e.target.value.trim().length > 0);
+                          setFormSku(e.target.value.toUpperCase());
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="bo-btn bo-btn-secondary"
+                        style={{ padding: '0 10px', fontSize: 11.5, whiteSpace: 'nowrap' }}
+                        onClick={() => {
+                          setIsSkuManual(false);
+                          setFormSku(
+                            computeAutoSku(formNama || 'Menu', formKategoriId, editingProduct?.id)
+                          );
+                        }}
+                        title="Generate ulang SKU otomatis dari nama & kategori"
+                      >
+                        <RefreshCw size={12} />
+                        <span>Auto</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                {/* Toggle Lacak Stok */}
+                {/* Toggle Lacak Stok + Stok Awal */}
                 <div style={{ padding: '12px 0', borderTop: '1px solid var(--color-border)', borderBottom: '1px solid var(--color-border)', margin: '12px 0' }}>
                   <label className="bo-switch-label">
                     <div
@@ -522,6 +618,28 @@ export default function ProdukPage() {
                       </div>
                     </div>
                   </label>
+
+                  {!editingProduct && formLacakStok && (
+                    <div className="bo-form-group" style={{ marginTop: 12, marginBottom: 0 }}>
+                      <label className="bo-form-label" htmlFor="prod-stok-awal">
+                        Stok Awal di Gudang (Opsional)
+                      </label>
+                      <input
+                        id="prod-stok-awal"
+                        type="number"
+                        className="bo-form-input"
+                        style={{ maxWidth: 220 }}
+                        min="0"
+                        step="1"
+                        placeholder="0"
+                        value={formStokAwal || ''}
+                        onChange={(e) => setFormStokAwal(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                      />
+                      <div style={{ fontSize: 11, color: 'var(--color-muted-foreground)', marginTop: 4 }}>
+                        Otomatis tercatat sebagai baris stok masuk awal di ledger Warehouse.
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Builder Opsi Varian */}
@@ -569,7 +687,7 @@ export default function ProdukPage() {
                               type="number"
                               className="bo-form-input"
                               placeholder="0"
-                              step="500"
+                              step="1"
                               value={v.selisih_harga}
                               onChange={(e) => handleUpdateVariant(idx, 'selisih_harga', e.target.value)}
                             />

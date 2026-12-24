@@ -16,6 +16,7 @@ import {
   Coffee,
   ShoppingBag,
   RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuthStore } from '../stores/authStore';
 import {
@@ -54,6 +55,8 @@ export function LoginPage() {
   // State Pairing Perangkat
   const [pairCode, setPairCode] = useState(() => kasirStaffService.getDeviceProfile().kodePairing);
   const [pairDeviceName, setPairDeviceName] = useState('Kasir Depan');
+  const [isPairing, setIsPairing] = useState(false);
+  const [isSyncingStaff, setIsSyncingStaff] = useState(false);
 
   const login = useAuthStore((state) => state.login);
 
@@ -65,15 +68,46 @@ export function LoginPage() {
     setSelectedUser((prev) => (active.some((u) => u.id === prev) ? prev : active[0]?.id || ''));
   }, []);
 
+  const syncStaffFromCloud = useCallback(async (showFeedback = false) => {
+    setIsSyncingStaff(true);
+    try {
+      const res = await kasirStaffService.syncFromSupabaseAsync();
+      reloadLocalDirectory();
+      if (showFeedback) {
+        setNotice(
+          res.synced
+            ? `Daftar staf diperbarui (${res.staffCount} staf aktif)`
+            : 'Perangkat sedang offline — menampilkan data staf lokal.'
+        );
+      }
+    } finally {
+      setIsSyncingStaff(false);
+    }
+  }, [reloadLocalDirectory]);
+
   useEffect(() => {
     reloadLocalDirectory();
-    // Tarik daftar staf & PIN terbaru satu arah dari Supabase jika sedang online (Rule 2.5)
-    void kasirStaffService.syncFromSupabaseAsync().then((res) => {
-      if (res.synced) {
-        reloadLocalDirectory();
-      }
+    const runPull = () => {
+      void kasirStaffService.syncFromSupabaseAsync().then((res) => {
+        if (res.synced) {
+          reloadLocalDirectory();
+        }
+      });
+    };
+    runPull();
+
+    window.addEventListener('focus', runPull);
+    window.addEventListener('online', runPull);
+    const unsubscribeRealtime = kasirStaffService.subscribeStaffRealtime(() => {
+      runPull();
     });
-  }, [reloadLocalDirectory]);
+
+    return () => {
+      window.removeEventListener('focus', runPull);
+      window.removeEventListener('online', runPull);
+      unsubscribeRealtime();
+    };
+  }, [reloadLocalDirectory, device.merchantId]);
 
   const handleNumpadPress = useCallback(
     (digit: string) => {
@@ -158,19 +192,24 @@ export function LoginPage() {
   const handlePairingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const res = await kasirStaffService.pairDeviceFromSupabaseAsync({
-      kodePairing: pairCode,
-      namaPerangkat: pairDeviceName,
-    });
-    if (!res.ok) {
-      setError(res.error);
-      return;
+    setIsPairing(true);
+    try {
+      const res = await kasirStaffService.pairDeviceFromSupabaseAsync({
+        kodePairing: pairCode,
+        namaPerangkat: pairDeviceName,
+      });
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      reloadLocalDirectory();
+      setNotice(
+        `Perangkat "${res.device.namaPerangkat}" (${res.device.kodePerangkat}) terhubung ke "${res.device.namaToko}" • ${res.staffCount} staf & ${res.productCount} menu siap offline.`
+      );
+      setMode('pin');
+    } finally {
+      setIsPairing(false);
     }
-    reloadLocalDirectory();
-    setNotice(
-      `Perangkat "${res.device.namaPerangkat}" (${res.device.kodePerangkat}) terhubung ke ${res.device.namaToko} (${res.staffCount} staf aktif siap offline).`
-    );
-    setMode('pin');
   };
 
   const handleResetDemo = () => {
@@ -541,6 +580,7 @@ export function LoginPage() {
 
             <button
               type="submit"
+              disabled={isPairing}
               className="btn btn-primary"
               style={{
                 minHeight: 46,
@@ -550,10 +590,11 @@ export function LoginPage() {
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 8,
+                opacity: isPairing ? 0.7 : 1,
               }}
             >
               <CheckCircle2 size={16} />
-              <span>Hubungkan &amp; Unduh Data Toko</span>
+              <span>{isPairing ? 'Menghubungkan & Mengunduh Data...' : 'Hubungkan & Unduh Data Toko'}</span>
             </button>
           </form>
         </div>
@@ -601,9 +642,34 @@ export function LoginPage() {
 
         {/* Pilih user dinamis dari direktori staf aktif */}
         <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <label className="form-label" style={{ fontSize: 12, color: 'var(--color-teks-2)', fontWeight: 600 }}>
-            Pilih Pengguna ({staffList.length} Staf Aktif):
-          </label>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <label className="form-label" style={{ fontSize: 12, color: 'var(--color-teks-2)', fontWeight: 600, marginBottom: 0 }}>
+              Pilih Pengguna ({staffList.length} Staf Aktif):
+            </label>
+            <button
+              type="button"
+              onClick={() => void syncStaffFromCloud(true)}
+              disabled={isSyncingStaff}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '3px 8px',
+                borderRadius: 6,
+                border: '1px solid var(--color-garis)',
+                background: 'var(--color-latar)',
+                color: 'var(--color-enamel-600)',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                opacity: isSyncingStaff ? 0.6 : 1,
+              }}
+              title="Tarik daftar staf & PIN terbaru dari Backoffice"
+            >
+              <RefreshCw size={11} />
+              <span>{isSyncingStaff ? 'Menarik...' : 'Segarkan'}</span>
+            </button>
+          </div>
           <div
             style={{
               display: 'grid',

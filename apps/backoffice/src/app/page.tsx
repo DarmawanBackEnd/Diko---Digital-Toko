@@ -15,11 +15,16 @@ import {
   CheckCircle2,
   Banknote,
   QrCode,
+  KeyRound,
+  Tablet,
+  Users,
 } from 'lucide-react';
 import { formatRupiahFull } from '@kasir-pintar/core';
 import { Sidebar } from '../components/Sidebar';
 import { catalogService } from '../services/catalogService';
 import { warehouseService } from '../services/warehouseService';
+import { backofficeStaffService } from '../services/staffService';
+import { authService } from '../services/authService';
 import {
   backofficeTransactionService,
   type BackofficeTransaction,
@@ -29,6 +34,10 @@ export default function DashboardPage() {
   const [transactions, setTransactions] = useState<BackofficeTransaction[]>([]);
   const [activeProductCount, setActiveProductCount] = useState<number>(0);
   const [lowStockCount, setLowStockCount] = useState<number>(0);
+  const [pairingCode, setPairingCode] = useState<string>('DKO-8492');
+  const [staffCount, setStaffCount] = useState<number>(1);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [syncNotice, setSyncNotice] = useState<string>('');
   const [cloudLive, setCloudLive] = useState<boolean>(false);
 
@@ -37,19 +46,39 @@ export default function DashboardPage() {
     setActiveProductCount(catalogService.getProducts().length);
     const stockSummary = warehouseService.getStokRingkasan();
     setLowStockCount(stockSummary.filter((s) => s.status !== 'aman').length);
+    const merchant = backofficeStaffService.getMerchant();
+    setPairingCode(merchant.kode_pairing);
+    setStaffCount(backofficeStaffService.getStaffList().filter((s) => s.aktif).length);
+    setIsDemoMode(authService.getSessionMode() === 'demo');
+  };
+
+  const syncCloudAll = async () => {
+    const [txRes, catRes, staffRes] = await Promise.all([
+      backofficeTransactionService.fetchTransactionsFromSupabase(),
+      catalogService.fetchCatalogFromSupabaseAsync(),
+      backofficeStaffService.fetchFromSupabaseAsync(),
+      warehouseService.fetchStockMovementsFromSupabaseAsync(),
+    ]);
+    setTransactions(txRes.transactions);
+    setActiveProductCount(catRes.products.length);
+    setPairingCode(staffRes.merchant.kode_pairing);
+    setStaffCount(staffRes.staff.filter((s) => s.aktif).length);
+    const stockSummary = warehouseService.getStokRingkasan();
+    setLowStockCount(stockSummary.filter((s) => s.status !== 'aman').length);
+    setCloudLive(txRes.connected || catRes.connected || staffRes.connected);
   };
 
   useEffect(() => {
     loadDashboard();
-    const syncCloud = async () => {
-      const res = await backofficeTransactionService.fetchTransactionsFromSupabase();
-      setTransactions(res.transactions);
-      setCloudLive(res.connected);
-    };
-    void syncCloud();
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('onboarding') === 'success') {
+      setSyncNotice('Selamat datang di Diko! Toko Anda aktif — ikuti 3 langkah di bawah untuk mulai transaksi pertama.');
+    }
+
+    void syncCloudAll();
 
     const unsubscribe = backofficeTransactionService.subscribeToRealtime((info) => {
-      void syncCloud();
+      void syncCloudAll();
       if (info.table === 'transaksi' && info.nomorStruk) {
         const nom = info.total ? ` (${formatRupiahFull(info.total)})` : '';
         setSyncNotice(`Live Sync Supabase: Transaksi ${info.nomorStruk}${nom} baru masuk dari Kasir!`);
@@ -79,6 +108,14 @@ export default function DashboardPage() {
     loadDashboard();
     setSyncNotice(`Transaksi baru ${incoming.nomor_struk} (${formatRupiahFull(incoming.total)}) diterima dari perangkat D1.`);
     setTimeout(() => setSyncNotice(''), 4000);
+  };
+
+  const handleRefreshCloud = async () => {
+    setIsRefreshing(true);
+    await syncCloudAll();
+    setIsRefreshing(false);
+    setSyncNotice('Data toko, katalog, staf, dan transaksi terbaru berhasil disegarkan dari Supabase.');
+    setTimeout(() => setSyncNotice(''), 3500);
   };
 
   const formatTime = (iso: string) => {
@@ -120,15 +157,28 @@ export default function DashboardPage() {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <button
-              type="button"
-              className="bo-btn bo-btn-secondary"
-              onClick={handlePullSyncDemo}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-            >
-              <RefreshCw size={14} />
-              <span>Simulasi Sync Masuk (D1)</span>
-            </button>
+            {isDemoMode ? (
+              <button
+                type="button"
+                className="bo-btn bo-btn-secondary"
+                onClick={handlePullSyncDemo}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <RefreshCw size={14} />
+                <span>Simulasi Sync Masuk (D1)</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="bo-btn bo-btn-secondary"
+                onClick={handleRefreshCloud}
+                disabled={isRefreshing}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <RefreshCw size={14} />
+                <span>{isRefreshing ? 'Menyegarkan...' : 'Segarkan Data Cloud'}</span>
+              </button>
+            )}
             <Link href="/laporan" className="bo-btn bo-btn-primary" style={{ textDecoration: 'none' }}>
               <span>Lihat Laporan Lengkap</span>
               <ArrowRight size={14} />
@@ -155,6 +205,145 @@ export default function DashboardPage() {
             >
               <CheckCircle2 size={16} color="var(--color-enamel-600)" />
               <span>{syncNotice}</span>
+            </div>
+          )}
+
+          {/* Checklist Mulai Operasional untuk Toko Baru */}
+          {(activeProductCount === 0 || transactions.length === 0) && (
+            <div
+              style={{
+                background: '#FFFFFF',
+                border: '1px solid var(--color-enamel-400)',
+                borderRadius: 'var(--radius-lg)',
+                padding: '18px 20px',
+                marginBottom: 'var(--space-lg)',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  marginBottom: 14,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <h2 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                    Checklist Mulai Operasional Toko
+                  </h2>
+                  <p style={{ fontSize: 12.5, color: 'var(--color-muted-foreground)', marginTop: 2 }}>
+                    Selesaikan 3 langkah singkat berikut hingga transaksi pertama tercatat dari Aplikasi Kasir.
+                  </p>
+                </div>
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    padding: '4px 10px',
+                    borderRadius: 999,
+                    background: 'var(--color-enamel-50)',
+                    color: 'var(--color-enamel-600)',
+                    border: '1px solid var(--color-enamel-100)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <KeyRound size={13} />
+                  <span>Kode Pairing: {pairingCode}</span>
+                </span>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                  gap: 12,
+                }}
+              >
+                <Link
+                  href="/produk"
+                  style={{
+                    textDecoration: 'none',
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    border: '1px solid var(--color-border)',
+                    background: activeProductCount > 0 ? 'var(--color-enamel-50)' : 'var(--color-latar)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                      1. Tambah Menu Pertama
+                    </span>
+                    {activeProductCount > 0 ? (
+                      <CheckCircle2 size={16} color="#059669" />
+                    ) : (
+                      <UtensilsCrossed size={15} color="var(--color-enamel-600)" />
+                    )}
+                  </div>
+                  <span style={{ fontSize: 11.5, color: 'var(--color-muted-foreground)' }}>
+                    {activeProductCount > 0
+                      ? `${activeProductCount} menu sudah siap dikirim ke tablet kasir.`
+                      : 'Input produk & harga jual di Manajemen Menu.'}
+                  </span>
+                </Link>
+
+                <Link
+                  href="/staf"
+                  style={{
+                    textDecoration: 'none',
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    border: '1px solid var(--color-border)',
+                    background: staffCount > 1 ? 'var(--color-enamel-50)' : 'var(--color-latar)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                      2. Catat Pairing &amp; Staf
+                    </span>
+                    <Users size={15} color="var(--color-enamel-600)" />
+                  </div>
+                  <span style={{ fontSize: 11.5, color: 'var(--color-muted-foreground)' }}>
+                    Kode <strong>{pairingCode}</strong> aktif ({staffCount} staf terdaftar). Tambah PIN Kasir bila perlu.
+                  </span>
+                </Link>
+
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    border: '1px solid var(--color-border)',
+                    background: transactions.length > 0 ? 'var(--color-enamel-50)' : 'var(--color-latar)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                      3. Pairing Kasir &amp; Transaksi #1
+                    </span>
+                    {transactions.length > 0 ? (
+                      <CheckCircle2 size={16} color="#059669" />
+                    ) : (
+                      <Tablet size={15} color="var(--color-enamel-600)" />
+                    )}
+                  </div>
+                  <span style={{ fontSize: 11.5, color: 'var(--color-muted-foreground)' }}>
+                    Buka App Kasir → klik <strong>Pairing Perangkat</strong> → masukkan <strong>{pairingCode}</strong>, lalu buat transaksi pertama.
+                  </span>
+                </div>
+              </div>
             </div>
           )}
 
@@ -285,34 +474,63 @@ export default function DashboardPage() {
                 </tr>
               </thead>
               <tbody>
-                {transactions.slice(0, 6).map((tx) => {
-                  const first = tx.items[0]?.nama_produk || 'Menu';
-                  const extra = tx.items.length - 1;
-                  return (
-                    <tr key={tx.id}>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{tx.nomor_struk}</td>
-                      <td>{formatTime(tx.waktu_client)}</td>
-                      <td>{tx.kasir_nama}</td>
-                      <td>
-                        {first}
-                        {extra > 0 && (
-                          <span style={{ color: 'var(--color-muted-foreground)' }}> +{extra} lainnya</span>
-                        )}
-                      </td>
-                      <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
-                        {formatRupiahFull(tx.total)}
-                      </td>
-                      <td>
-                        <span className={`bo-badge ${tx.metode_bayar === 'tunai' ? 'bo-badge--success' : 'bo-badge--neutral'}`}>
-                          {tx.metode_bayar === 'tunai' ? 'Tunai' : 'QRIS'}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="bo-badge bo-badge--success">Selesai</span>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {transactions.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      style={{
+                        textAlign: 'center',
+                        padding: '32px 16px',
+                        color: 'var(--color-muted-foreground)',
+                        fontSize: 13,
+                      }}
+                    >
+                      Belum ada transaksi masuk dari perangkat kasir. Hubungkan Aplikasi Kasir dengan
+                      kode <strong>{pairingCode}</strong> untuk melakukan transaksi pertama.
+                    </td>
+                  </tr>
+                ) : (
+                  transactions.slice(0, 6).map((tx) => {
+                    const first = tx.items[0]?.nama_produk || 'Menu';
+                    const extra = tx.items.length - 1;
+                    return (
+                      <tr key={tx.id}>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{tx.nomor_struk}</td>
+                        <td>{formatTime(tx.waktu_client)}</td>
+                        <td>{tx.kasir_nama}</td>
+                        <td>
+                          {first}
+                          {extra > 0 && (
+                            <span style={{ color: 'var(--color-muted-foreground)' }}> +{extra} lainnya</span>
+                          )}
+                        </td>
+                        <td
+                          style={{
+                            textAlign: 'right',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: 700,
+                            textDecoration: tx.status === 'void' ? 'line-through' : 'none',
+                            color: tx.status === 'void' ? 'var(--color-muted-foreground)' : 'inherit',
+                          }}
+                        >
+                          {formatRupiahFull(tx.total)}
+                        </td>
+                        <td>
+                          <span className={`bo-badge ${tx.metode_bayar === 'tunai' ? 'bo-badge--success' : 'bo-badge--neutral'}`}>
+                            {tx.metode_bayar === 'tunai' ? 'Tunai' : 'QRIS'}
+                          </span>
+                        </td>
+                        <td>
+                          {tx.status === 'void' ? (
+                            <span className="bo-badge bo-badge--error">VOID</span>
+                          ) : (
+                            <span className="bo-badge bo-badge--success">Selesai</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
