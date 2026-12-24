@@ -254,6 +254,9 @@ export const kasirStaffService = {
       ? current.merchantId
       : DEFAULT_MERCHANT_UUID;
 
+    // Lapis Pengaman 1: jaga counter nomor struk lokal tetap di atas server saat online
+    void transactionService.syncReceiptCounterFromSupabaseAsync(merchantId, current.kodePerangkat);
+
     const { data: merchantRow } = await supabase
       .from('merchant')
       .select(
@@ -371,6 +374,7 @@ export const kasirStaffService = {
         this.syncFromSupabaseAsync(),
         catalogService.syncFromSupabaseAsync(mRow.id),
         warehouseService.syncFromSupabaseAsync(mRow.id),
+        transactionService.syncReceiptCounterFromSupabaseAsync(mRow.id, updated.kodePerangkat),
       ]);
 
       return {

@@ -50,6 +50,64 @@ function resolveDeviceCode(): string {
   return DEVICE_CODE;
 }
 
+function parseReceiptCounter(nomorStruk: string, deviceCode: string): number {
+  const escaped = deviceCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactMatch = new RegExp(`^${escaped}-(\\d+)$`, 'i').exec(nomorStruk.trim());
+  if (exactMatch?.[1]) {
+    return parseInt(exactMatch[1], 10) || 0;
+  }
+  const fallbackMatch = /-(\d+)$/.exec(nomorStruk.trim());
+  if (fallbackMatch?.[1]) {
+    return parseInt(fallbackMatch[1], 10) || 0;
+  }
+  return 0;
+}
+
+function getLocalCounterNumber(): number {
+  const fallbackBase = isDemoMerchant() ? INITIAL_TRANSACTIONS.length : 0;
+  if (!isBrowser()) return fallbackBase;
+  const raw = localStorage.getItem(STORAGE_KEY_COUNTER);
+  if (raw === null) return fallbackBase;
+  const parsed = parseInt(raw, 10);
+  return Number.isNaN(parsed) ? fallbackBase : Math.max(0, parsed);
+}
+
+function bumpLocalCounterAtLeast(minValue: number): number {
+  const safeMin = Math.max(0, Math.floor(minValue));
+  const next = Math.max(getLocalCounterNumber(), safeMin);
+  if (isBrowser()) {
+    localStorage.setItem(STORAGE_KEY_COUNTER, String(next));
+  }
+  return next;
+}
+
+async function fetchHighestReceiptCounterAsync(
+  merchantId: string,
+  deviceCode: string
+): Promise<number> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !UUID_REGEX.test(merchantId)) return 0;
+
+  const { data, error } = await supabase
+    .from('transaksi')
+    .select('nomor_struk')
+    .eq('merchant_id', merchantId)
+    .eq('device_kode', deviceCode)
+    .order('nomor_struk', { ascending: false })
+    .limit(25);
+
+  if (error || !data || data.length === 0) return 0;
+
+  let highest = 0;
+  for (const row of data) {
+    if (typeof row.nomor_struk === 'string') {
+      const num = parseReceiptCounter(row.nomor_struk, deviceCode);
+      if (num > highest) highest = num;
+    }
+  }
+  return highest;
+}
+
 export interface StoredTransaction {
   id: string; // UUIDv7 client
   shift_id: string;
@@ -307,13 +365,29 @@ export const transactionService = {
   // === COUNTER NOMOR STRUK LOKAL (Rule 2.6: D1-000001) ===
   getNextReceiptNumber(): string {
     const devCode = resolveDeviceCode();
-    const fallbackBase = isDemoMerchant() ? INITIAL_TRANSACTIONS.length : 0;
-    if (!isBrowser()) return `${devCode}-${String(fallbackBase + 1).padStart(6, '0')}`;
-    const raw = localStorage.getItem(STORAGE_KEY_COUNTER);
-    const current = raw !== null ? parseInt(raw, 10) : fallbackBase;
-    const next = (Number.isNaN(current) ? fallbackBase : current) + 1;
-    localStorage.setItem(STORAGE_KEY_COUNTER, String(next));
+    const next = getLocalCounterNumber() + 1;
+    if (isBrowser()) {
+      localStorage.setItem(STORAGE_KEY_COUNTER, String(next));
+    }
     return `${devCode}-${String(next).padStart(6, '0')}`;
+  },
+
+  /**
+   * Sinkronkan counter nomor struk lokal agar minimal sama dengan nomor struk tertinggi di Supabase
+   * untuk pasangan (merchant_id, device_kode). Mencegah bentrok nomor struk setelah ganti/clear browser.
+   */
+  async syncReceiptCounterFromSupabaseAsync(
+    overrideMerchantId?: string,
+    overrideDeviceCode?: string
+  ): Promise<number> {
+    if (this.isOfflineMode()) return getLocalCounterNumber();
+    const merchantId =
+      overrideMerchantId && UUID_REGEX.test(overrideMerchantId)
+        ? overrideMerchantId
+        : resolveMerchantUuid();
+    const deviceCode = (overrideDeviceCode || resolveDeviceCode()).toUpperCase();
+    const serverMax = await fetchHighestReceiptCounterAsync(merchantId, deviceCode);
+    return bumpLocalCounterAtLeast(serverMax);
   },
 
   // === TRANSAKSI ===
@@ -562,6 +636,8 @@ export const transactionService = {
     const succeededShiftIds = new Set<string>();
     const failedErrors = new Map<string, string>();
     const failedTxIds = new Set<string>();
+    const reassignedReceiptByTxId = new Map<string, string>();
+    const reassignedReceiptByOutboxId = new Map<string, string>();
 
     // Urutkan dari yang paling lama dibuat (FIFO) agar kronologis
     const chronological = [...pendingItems].reverse();
@@ -595,9 +671,37 @@ export const transactionService = {
           };
 
           // Idempoten: untuk transaksi baru ON CONFLICT (id) DO NOTHING; untuk Void perbarui status audit
-          const { error: txErr } = await supabase
+          let { error: txErr } = await supabase
             .from('transaksi')
             .upsert(txRow, { onConflict: 'id', ignoreDuplicates: !isVoid });
+
+          // Lapis Pengaman 2 (Auto-Recovery): jika nomor struk bentrok (unique constraint),
+          // geser otomatis ke nomor kosong berikutnya di server agar antrean Outbox langsung pulih.
+          let recoveryAttempt = 0;
+          while (
+            txErr &&
+            recoveryAttempt < 3 &&
+            (txErr.code === '23505' ||
+              txErr.message.includes('transaksi_merchant_id_device_kode_nomor_struk_key') ||
+              txErr.message.includes('nomor_struk'))
+          ) {
+            recoveryAttempt += 1;
+            const serverMax = await fetchHighestReceiptCounterAsync(merchantId, deviceCode);
+            const nextNum = Math.max(getLocalCounterNumber(), serverMax) + 1;
+            bumpLocalCounterAtLeast(nextNum);
+            const newNomorStruk = `${deviceCode}-${String(nextNum).padStart(6, '0')}`;
+            txRow.nomor_struk = newNomorStruk;
+
+            const retryRes = await supabase
+              .from('transaksi')
+              .upsert(txRow, { onConflict: 'id', ignoreDuplicates: !isVoid });
+            txErr = retryRes.error;
+
+            if (!txErr) {
+              reassignedReceiptByTxId.set(item.record_id, newNomorStruk);
+              reassignedReceiptByOutboxId.set(item.id, newNomorStruk);
+            }
+          }
 
           if (txErr) throw new Error(txErr.message);
 
@@ -698,8 +802,20 @@ export const transactionService = {
 
     const updatedOutbox = this.getOutbox().map((item) => {
       if (succeededIds.has(item.id)) {
+        const reassignedNo = reassignedReceiptByOutboxId.get(item.id);
+        let nextPayload = item.payload;
+        if (reassignedNo && item.tabel === 'transaksi') {
+          try {
+            const parsedTx = JSON.parse(item.payload) as StoredTransaction;
+            nextPayload = JSON.stringify({ ...parsedTx, nomor_struk: reassignedNo });
+          } catch {
+            // biarkan payload lama jika gagal parse
+          }
+        }
         return {
           ...item,
+          nomor_referensi: reassignedNo || item.nomor_referensi,
+          payload: nextPayload,
           percobaan: item.percobaan + 1,
           error_terakhir: null,
           terkirim_pada: now,
@@ -718,9 +834,16 @@ export const transactionService = {
     if (isBrowser()) {
       localStorage.setItem(STORAGE_KEY_OUTBOX, JSON.stringify(updatedOutbox));
 
-      if (succeededTxIds.size > 0 || failedTxIds.size > 0) {
+      if (succeededTxIds.size > 0 || failedTxIds.size > 0 || reassignedReceiptByTxId.size > 0) {
         const updatedTx = this.getTransactions().map((tx) => {
-          if (succeededTxIds.has(tx.id)) return { ...tx, sync_status: 'synced' as const };
+          const reassignedNo = reassignedReceiptByTxId.get(tx.id);
+          if (succeededTxIds.has(tx.id)) {
+            return {
+              ...tx,
+              nomor_struk: reassignedNo || tx.nomor_struk,
+              sync_status: 'synced' as const,
+            };
+          }
           if (failedTxIds.has(tx.id)) return { ...tx, sync_status: 'failed' as const };
           return tx;
         });
