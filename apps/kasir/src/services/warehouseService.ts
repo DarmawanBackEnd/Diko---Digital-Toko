@@ -613,7 +613,7 @@ export const warehouseService = {
   /**
    * Sinkronisasi ledger stok & gudang dari Supabase (menggabungkan secara idempoten lewat UUIDv7 id).
    */
-  async syncFromSupabaseAsync(merchantIdOverride?: string): Promise<{
+  async syncFromSupabaseAsync(merchantIdOverride?: string, force = false): Promise<{
     synced: boolean;
     movementCount: number;
   }> {
@@ -629,7 +629,21 @@ export const warehouseService = {
         : resolveMerchantUuid();
     const demo = merchantId === DEFAULT_MERCHANT_UUID;
 
-    const [{ data: gRows, error: gErr }, { data: mRows, error: mErr }] = await Promise.all([
+    if (
+      !force &&
+      kasirWhLastMerchantId === merchantId &&
+      Date.now() - kasirWhLastSyncAt < KASIR_WH_TTL_MS
+    ) {
+      return { synced: false, movementCount: localMovements.length };
+    }
+
+    if (inFlightKasirWhSync && !force) {
+      return inFlightKasirWhSync;
+    }
+
+    const task = (async () => {
+      try {
+        const [{ data: gRows, error: gErr }, { data: mRows, error: mErr }] = await Promise.all([
       supabase
         .from('gudang')
         .select('id, merchant_id, kode, nama, lokasi, pic, updated_at, deleted_at')
@@ -715,7 +729,16 @@ export const warehouseService = {
       localStorage.setItem(STORAGE_KEY_PERGERAKAN_STOK, JSON.stringify(merged));
     }
 
+    kasirWhLastMerchantId = merchantId;
+    kasirWhLastSyncAt = Date.now();
     return { synced: true, movementCount: merged.length };
+      } finally {
+        inFlightKasirWhSync = null;
+      }
+    })();
+
+    inFlightKasirWhSync = task;
+    return task;
   },
 
   subscribeStockRealtime(onChange: () => void): () => void {
@@ -759,3 +782,11 @@ export const warehouseService = {
     return map;
   },
 };
+
+const KASIR_WH_TTL_MS = 45_000;
+let kasirWhLastSyncAt = 0;
+let kasirWhLastMerchantId: string | null = null;
+let inFlightKasirWhSync: Promise<{
+  synced: boolean;
+  movementCount: number;
+}> | null = null;

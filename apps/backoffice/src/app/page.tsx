@@ -52,12 +52,12 @@ export default function DashboardPage() {
     setIsDemoMode(authService.getSessionMode() === 'demo');
   };
 
-  const syncCloudAll = async () => {
+  const syncCloudAll = async (force = false) => {
     const [txRes, catRes, staffRes] = await Promise.all([
-      backofficeTransactionService.fetchTransactionsFromSupabase(),
-      catalogService.fetchCatalogFromSupabaseAsync(),
-      backofficeStaffService.fetchFromSupabaseAsync(),
-      warehouseService.fetchStockMovementsFromSupabaseAsync(),
+      backofficeTransactionService.fetchTransactionsFromSupabase(force),
+      catalogService.fetchCatalogFromSupabaseAsync(force),
+      backofficeStaffService.fetchFromSupabaseAsync({ includeQrisImage: false, force }),
+      warehouseService.fetchStockMovementsFromSupabaseAsync(force),
     ]);
     setTransactions(txRes.transactions);
     setActiveProductCount(catRes.products.length);
@@ -75,10 +75,10 @@ export default function DashboardPage() {
       setSyncNotice('Selamat datang di Diko! Toko Anda aktif — ikuti 3 langkah di bawah untuk mulai transaksi pertama.');
     }
 
-    void syncCloudAll();
+    void syncCloudAll(false);
 
     const unsubscribe = backofficeTransactionService.subscribeToRealtime((info) => {
-      void syncCloudAll();
+      void syncCloudAll(true);
       if (info.table === 'transaksi' && info.nomorStruk) {
         const nom = info.total ? ` (${formatRupiahFull(info.total)})` : '';
         setSyncNotice(`Live Sync Supabase: Transaksi ${info.nomorStruk}${nom} baru masuk dari Kasir!`);
@@ -112,7 +112,7 @@ export default function DashboardPage() {
 
   const handleRefreshCloud = async () => {
     setIsRefreshing(true);
-    await syncCloudAll();
+    await syncCloudAll(true);
     setIsRefreshing(false);
     setSyncNotice('Data toko, katalog, staf, dan transaksi terbaru berhasil disegarkan dari Supabase.');
     setTimeout(() => setSyncNotice(''), 3500);

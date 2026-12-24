@@ -511,7 +511,7 @@ export const warehouseService = {
   },
 
   // Tarik ledger pergerakan stok & gudang dari Supabase (termasuk potongan stok dari Kasir)
-  async fetchStockMovementsFromSupabaseAsync(): Promise<{
+  async fetchStockMovementsFromSupabaseAsync(force = false): Promise<{
     movements: PergerakanStokRecord[];
     warehouses: Gudang[];
     connected: boolean;
@@ -526,84 +526,107 @@ export const warehouseService = {
     const merchantId = resolveMerchantUuid();
     const demo = merchantId === DEFAULT_MERCHANT_UUID;
 
-    const [{ data: gRows, error: gErr }, { data: mRows, error: mErr }] = await Promise.all([
-      supabase
-        .from('gudang')
-        .select('id, merchant_id, kode, nama, lokasi, pic, updated_at, deleted_at')
-        .eq('merchant_id', merchantId)
-        .is('deleted_at', null),
-      supabase
-        .from('pergerakan_stok')
-        .select('id, merchant_id, produk_id, produk_nama, gudang_id, varian_id, qty, tipe, ref_id, nomor_referensi, catatan, waktu_client, waktu_server')
-        .eq('merchant_id', merchantId)
-        .order('waktu_client', { ascending: false })
-        .limit(500),
-    ]);
-
-    if (gErr || mErr) {
-      return { movements: localMovements, warehouses: localWarehouses, connected: false };
+    if (
+      !force &&
+      whLastMerchantId === merchantId &&
+      Date.now() - whLastFetchAt < WH_FETCH_TTL_MS
+    ) {
+      return { movements: localMovements, warehouses: localWarehouses, connected: true };
     }
 
-    let nextWarehouses = localWarehouses;
-    if (gRows && gRows.length > 0) {
-      nextWarehouses = gRows.map((g) => ({
-        id: String(g.id),
-        merchant_id: String(g.merchant_id),
-        kode: String(g.kode),
-        nama: String(g.nama),
-        lokasi: g.lokasi ? String(g.lokasi) : undefined,
-        pic: g.pic ? String(g.pic) : 'Owner',
-        aktif: true,
-        created_at: String(g.updated_at || new Date().toISOString()),
-        deleted_at: null,
-      }));
-      if (isBrowser()) {
-        localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify(nextWarehouses));
+    if (inFlightWhFetch && !force) {
+      return inFlightWhFetch;
+    }
+
+    const task = (async () => {
+      try {
+        const [{ data: gRows, error: gErr }, { data: mRows, error: mErr }] = await Promise.all([
+          supabase
+            .from('gudang')
+            .select('id, merchant_id, kode, nama, lokasi, pic, updated_at, deleted_at')
+            .eq('merchant_id', merchantId)
+            .is('deleted_at', null),
+          supabase
+            .from('pergerakan_stok')
+            .select('id, merchant_id, produk_id, produk_nama, gudang_id, varian_id, qty, tipe, ref_id, nomor_referensi, catatan, waktu_client, waktu_server')
+            .eq('merchant_id', merchantId)
+            .order('waktu_client', { ascending: false })
+            .limit(500),
+        ]);
+
+        if (gErr || mErr) {
+          return { movements: localMovements, warehouses: localWarehouses, connected: false };
+        }
+
+        let nextWarehouses = localWarehouses;
+        if (gRows && gRows.length > 0) {
+          nextWarehouses = gRows.map((g) => ({
+            id: String(g.id),
+            merchant_id: String(g.merchant_id),
+            kode: String(g.kode),
+            nama: String(g.nama),
+            lokasi: g.lokasi ? String(g.lokasi) : undefined,
+            pic: g.pic ? String(g.pic) : 'Owner',
+            aktif: true,
+            created_at: String(g.updated_at || new Date().toISOString()),
+            deleted_at: null,
+          }));
+          if (isBrowser()) {
+            localStorage.setItem(STORAGE_KEY_GUDANG, JSON.stringify(nextWarehouses));
+          }
+        }
+
+        const whMap = new Map(nextWarehouses.map((w) => [w.id, w.nama]));
+        const cloudMovements: PergerakanStokRecord[] = (mRows || []).map((r) => {
+          const rawTipe = String(r.tipe);
+          const normalizedTipe: PergerakanStokRecord['tipe'] =
+            rawTipe === 'masuk' ? 'awal' : (rawTipe as PergerakanStokRecord['tipe']);
+          return {
+            id: String(r.id),
+            merchant_id: String(r.merchant_id),
+            produk_id: String(r.produk_id),
+            produk_nama: r.produk_nama ? String(r.produk_nama) : 'Produk',
+            gudang_id: r.gudang_id ? String(r.gudang_id) : undefined,
+            gudang_nama: r.gudang_id ? whMap.get(String(r.gudang_id)) || 'Gudang' : 'Kasir POS',
+            varian_id: r.varian_id ? String(r.varian_id) : null,
+            qty: Number(r.qty),
+            tipe: normalizedTipe,
+            ref_id: r.ref_id ? String(r.ref_id) : null,
+            nomor_referensi: r.nomor_referensi ? String(r.nomor_referensi) : undefined,
+            catatan: r.catatan ? String(r.catatan) : undefined,
+            waktu_client: String(r.waktu_client),
+            waktu_server: String(r.waktu_server || r.waktu_client),
+          };
+        });
+
+        const unionMap = new Map<string, PergerakanStokRecord>();
+        for (const local of localMovements) {
+          if (demo || local.merchant_id === merchantId) {
+            unionMap.set(local.id, local);
+          }
+        }
+        for (const cloud of cloudMovements) {
+          unionMap.set(cloud.id, cloud);
+        }
+
+        const merged = Array.from(unionMap.values()).sort(
+          (a, b) => new Date(b.waktu_client).getTime() - new Date(a.waktu_client).getTime()
+        );
+
+        if (isBrowser()) {
+          localStorage.setItem(STORAGE_KEY_PERGERAKAN_STOK, JSON.stringify(merged));
+        }
+
+        whLastMerchantId = merchantId;
+        whLastFetchAt = Date.now();
+        return { movements: merged, warehouses: nextWarehouses, connected: true };
+      } finally {
+        inFlightWhFetch = null;
       }
-    }
+    })();
 
-    const whMap = new Map(nextWarehouses.map((w) => [w.id, w.nama]));
-    const cloudMovements: PergerakanStokRecord[] = (mRows || []).map((r) => {
-      const rawTipe = String(r.tipe);
-      const normalizedTipe: PergerakanStokRecord['tipe'] =
-        rawTipe === 'masuk' ? 'awal' : (rawTipe as PergerakanStokRecord['tipe']);
-      return {
-        id: String(r.id),
-        merchant_id: String(r.merchant_id),
-        produk_id: String(r.produk_id),
-        produk_nama: r.produk_nama ? String(r.produk_nama) : 'Produk',
-        gudang_id: r.gudang_id ? String(r.gudang_id) : undefined,
-        gudang_nama: r.gudang_id ? whMap.get(String(r.gudang_id)) || 'Gudang' : 'Kasir POS',
-        varian_id: r.varian_id ? String(r.varian_id) : null,
-        qty: Number(r.qty),
-        tipe: normalizedTipe,
-        ref_id: r.ref_id ? String(r.ref_id) : null,
-        nomor_referensi: r.nomor_referensi ? String(r.nomor_referensi) : undefined,
-        catatan: r.catatan ? String(r.catatan) : undefined,
-        waktu_client: String(r.waktu_client),
-        waktu_server: String(r.waktu_server || r.waktu_client),
-      };
-    });
-
-    const unionMap = new Map<string, PergerakanStokRecord>();
-    for (const local of localMovements) {
-      if (demo || local.merchant_id === merchantId) {
-        unionMap.set(local.id, local);
-      }
-    }
-    for (const cloud of cloudMovements) {
-      unionMap.set(cloud.id, cloud);
-    }
-
-    const merged = Array.from(unionMap.values()).sort(
-      (a, b) => new Date(b.waktu_client).getTime() - new Date(a.waktu_client).getTime()
-    );
-
-    if (isBrowser()) {
-      localStorage.setItem(STORAGE_KEY_PERGERAKAN_STOK, JSON.stringify(merged));
-    }
-
-    return { movements: merged, warehouses: nextWarehouses, connected: true };
+    inFlightWhFetch = task;
+    return task;
   },
 
   subscribeStockRealtime(onChange: () => void): () => void {
@@ -632,3 +655,12 @@ export const warehouseService = {
     };
   },
 };
+
+const WH_FETCH_TTL_MS = 25_000;
+let whLastFetchAt = 0;
+let whLastMerchantId: string | null = null;
+let inFlightWhFetch: Promise<{
+  movements: PergerakanStokRecord[];
+  warehouses: Gudang[];
+  connected: boolean;
+}> | null = null;

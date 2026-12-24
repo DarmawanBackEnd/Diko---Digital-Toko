@@ -139,42 +139,66 @@ export function CashierPage() {
   // Deteksi perubahan jaringan nyata & auto-flush outbox + tarik katalog & stok 1-arah (non-blocking)
   useEffect(() => {
     refreshSyncStatus();
-    const runBackgroundSync = () => {
-      if (!transactionService.isOfflineMode()) {
-        if (transactionService.getPendingOutbox().length > 0) {
-          void transactionService.flushOutboxAsync().then(() => {
-            refreshSyncStatus();
-          });
-        }
-        void catalogService.syncFromSupabaseAsync().then((r) => {
-          if (r.synced) refreshCatalog();
+
+    const flushPendingOutbox = () => {
+      if (!transactionService.isOfflineMode() && transactionService.getPendingOutbox().length > 0) {
+        void transactionService.flushOutboxAsync().then(() => {
+          refreshSyncStatus();
         });
-        void warehouseService.syncFromSupabaseAsync().then((r) => {
-          if (r.synced) setStockMap(warehouseService.getStokMap());
-        });
-        void kasirStaffService.syncFromSupabaseAsync();
       }
     };
-    runBackgroundSync();
-    const interval = setInterval(runBackgroundSync, 15000);
+
+    const syncMasterData = (force = false) => {
+      if (transactionService.isOfflineMode()) return;
+      void catalogService.syncFromSupabaseAsync(undefined, force).then((r) => {
+        if (r.synced) refreshCatalog();
+      });
+      void warehouseService.syncFromSupabaseAsync(undefined, force).then((r) => {
+        if (r.synced) setStockMap(warehouseService.getStokMap());
+      });
+      void kasirStaffService.syncFromSupabaseAsync({ includeQrisImage: false, force });
+    };
+
+    // Sinkronisasi awal saat membuka layar kasir
+    flushPendingOutbox();
+    syncMasterData(false);
+
+    // Hemat bandwidth >95%: Outbox dicek tiap 20s (0 request bila tidak ada antrean),
+    // master data cukup 5 menit sekali / saat tab aktif / saat kembali online.
+    const outboxInterval = setInterval(flushPendingOutbox, 20_000);
+    const masterInterval = setInterval(() => syncMasterData(false), 300_000);
+
     const handleOnline = () => {
-      runBackgroundSync();
+      flushPendingOutbox();
+      syncMasterData(true);
       refreshSyncStatus();
     };
     const handleOffline = () => {
       refreshSyncStatus();
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        flushPendingOutbox();
+        syncMasterData(false);
+      }
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     const unsubscribeStock = warehouseService.subscribeStockRealtime(() => {
-      void warehouseService.syncFromSupabaseAsync().then((r) => {
+      void warehouseService.syncFromSupabaseAsync(undefined, true).then((r) => {
         if (r.synced) setStockMap(warehouseService.getStokMap());
       });
     });
+
     return () => {
-      clearInterval(interval);
+      clearInterval(outboxInterval);
+      clearInterval(masterInterval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubscribeStock();
     };
   }, [refreshSyncStatus, refreshCatalog]);
@@ -373,8 +397,8 @@ export function CashierPage() {
 
   const handleSyncCatalogNow = async () => {
     const [res] = await Promise.all([
-      catalogService.syncFromSupabaseAsync(),
-      kasirStaffService.syncFromSupabaseAsync(),
+      catalogService.syncFromSupabaseAsync(undefined, true),
+      kasirStaffService.syncFromSupabaseAsync({ includeQrisImage: true, force: true }),
     ]);
     if (res.synced) {
       refreshCatalog();

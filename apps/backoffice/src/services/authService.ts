@@ -33,11 +33,25 @@ function generatePairingCode(): string {
   return `DKO-${num}`;
 }
 
+const SESSION_TTL_MS = 60_000;
+let lastVerifiedMode: BackofficeSessionMode | null = null;
+let lastVerifiedAt = 0;
+let hydratedMerchantId: string | null = null;
+let inFlightSessionCheck: Promise<BackofficeSessionMode> | null = null;
+
+function resetSessionCache(): void {
+  lastVerifiedMode = null;
+  lastVerifiedAt = 0;
+  hydratedMerchantId = null;
+  inFlightSessionCheck = null;
+}
+
 export function clearMerchantLocalCaches(): void {
   if (!isBrowser()) return;
   for (const key of CACHE_KEYS) {
     localStorage.removeItem(key);
   }
+  resetSessionCache();
 }
 
 export function translateAuthError(message: string): string {
@@ -81,31 +95,72 @@ function buildStarterCategories(merchantId: string, jenisUsaha: 'fnb' | 'retail'
 
 async function hydrateAuthenticatedMerchant(
   userId: string,
-  userEmail: string
+  userEmail: string,
+  options?: { backgroundSync?: boolean }
 ): Promise<MerchantProfile | null> {
   const supabase = getSupabaseClient();
   if (!supabase) return null;
 
+  const currentLocal = backofficeStaffService.getMerchant();
+  const needQrisImg = !currentLocal.qris_image_url;
+
+  interface MerchantRowShape {
+    id: string;
+    auth_user_id: string | null;
+    nama: string;
+    jenis_usaha: string | null;
+    alamat: string | null;
+    telepon: string | null;
+    footer_struk: string | null;
+    qris_image_url?: string | null;
+    qris_payload: string | null;
+    email_owner: string | null;
+    kode_pairing: string;
+    created_at: string | null;
+  }
+
   // 1. Cari merchant berdasarkan auth_user_id
-  let { data: mRow } = await supabase
-    .from('merchant')
-    .select(
-      'id, auth_user_id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing, created_at'
-    )
-    .eq('auth_user_id', userId)
-    .maybeSingle();
+  const qByAuth = needQrisImg
+    ? supabase
+        .from('merchant')
+        .select(
+          'id, auth_user_id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing, created_at'
+        )
+        .eq('auth_user_id', userId)
+        .maybeSingle()
+    : supabase
+        .from('merchant')
+        .select(
+          'id, auth_user_id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_payload, email_owner, kode_pairing, created_at'
+        )
+        .eq('auth_user_id', userId)
+        .maybeSingle();
+  const resByAuth = await qByAuth;
+  let mRow = resByAuth.data as MerchantRowShape | null;
 
   // 2. Fallback cari lewat email_owner lalu backfill auth_user_id
   if (!mRow && userEmail) {
-    const { data: byEmail } = await supabase
-      .from('merchant')
-      .select(
-        'id, auth_user_id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing, created_at'
-      )
-      .eq('email_owner', userEmail)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const qByEmail = needQrisImg
+      ? supabase
+          .from('merchant')
+          .select(
+            'id, auth_user_id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing, created_at'
+          )
+          .eq('email_owner', userEmail)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+      : supabase
+          .from('merchant')
+          .select(
+            'id, auth_user_id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_payload, email_owner, kode_pairing, created_at'
+          )
+          .eq('email_owner', userEmail)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+    const resByEmail = await qByEmail;
+    const byEmail = resByEmail.data as MerchantRowShape | null;
 
     if (byEmail) {
       mRow = byEmail;
@@ -120,7 +175,6 @@ async function hydrateAuthenticatedMerchant(
 
   if (!mRow) return null;
 
-  const currentLocal = backofficeStaffService.getMerchant();
   const isDifferentMerchant = currentLocal.id !== mRow.id;
 
   const profile: MerchantProfile = {
@@ -130,7 +184,14 @@ async function hydrateAuthenticatedMerchant(
     alamat: mRow.alamat ? String(mRow.alamat) : undefined,
     telepon: mRow.telepon ? String(mRow.telepon) : undefined,
     footer_struk: mRow.footer_struk ? String(mRow.footer_struk) : undefined,
-    qris_image_url: mRow.qris_image_url ? String(mRow.qris_image_url) : undefined,
+    qris_image_url:
+      mRow.qris_image_url !== undefined
+        ? mRow.qris_image_url
+          ? String(mRow.qris_image_url)
+          : undefined
+        : isDifferentMerchant
+        ? undefined
+        : currentLocal.qris_image_url,
     qris_payload: mRow.qris_payload ? String(mRow.qris_payload) : undefined,
     email_owner: String(mRow.email_owner || userEmail),
     kode_perangkat: 'D1',
@@ -148,13 +209,23 @@ async function hydrateAuthenticatedMerchant(
     clearMerchantLocalCaches();
   }
 
-  await Promise.all([
-    backofficeStaffService.fetchFromSupabaseAsync(),
+  hydratedMerchantId = profile.id;
+  lastVerifiedMode = 'auth';
+  lastVerifiedAt = Date.now();
+
+  const syncTask = Promise.all([
+    backofficeStaffService.fetchFromSupabaseAsync({ includeQrisImage: false }),
     catalogService.fetchCatalogFromSupabaseAsync(),
     backofficeTransactionService.fetchTransactionsFromSupabase(),
     backofficeTransactionService.fetchShiftsFromSupabase(),
     warehouseService.fetchStockMovementsFromSupabaseAsync(),
   ]);
+
+  if (options?.backgroundSync && !isDifferentMerchant) {
+    void syncTask;
+  } else {
+    await syncTask;
+  }
 
   return profile;
 }
@@ -394,6 +465,8 @@ export const authService = {
     if (isBrowser()) {
       localStorage.setItem(STORAGE_SESSION_MODE, 'demo');
     }
+    lastVerifiedMode = 'demo';
+    lastVerifiedAt = Date.now();
     return merchant;
   },
 
@@ -408,24 +481,66 @@ export const authService = {
     clearMerchantLocalCaches();
   },
 
-  async checkSessionAsync(): Promise<BackofficeSessionMode> {
+  async checkSessionAsync(force = false): Promise<BackofficeSessionMode> {
     if (!isBrowser()) return 'none';
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      const { data } = await supabase.auth.getSession();
-      const session = data.session;
-      if (session?.user) {
-        const merchant = await hydrateAuthenticatedMerchant(
-          session.user.id,
-          session.user.email || ''
-        );
-        if (merchant) return 'auth';
-      }
+
+    const now = Date.now();
+    if (!force && lastVerifiedMode && now - lastVerifiedAt < SESSION_TTL_MS) {
+      return lastVerifiedMode;
     }
 
-    if (localStorage.getItem(STORAGE_SESSION_MODE) === 'demo') {
-      return 'demo';
+    if (inFlightSessionCheck) {
+      return inFlightSessionCheck;
     }
-    return 'none';
+
+    const storedMode = localStorage.getItem(STORAGE_SESSION_MODE);
+    const localMerchant = backofficeStaffService.getMerchant();
+
+    inFlightSessionCheck = (async () => {
+      try {
+        const supabase = getSupabaseClient();
+        if (supabase) {
+          const { data } = await supabase.auth.getSession();
+          const session = data.session;
+          if (session?.user) {
+            if (hydratedMerchantId && hydratedMerchantId === localMerchant.id) {
+              lastVerifiedMode = 'auth';
+              lastVerifiedAt = Date.now();
+              return 'auth' as const;
+            }
+
+            if (storedMode === 'auth' && localMerchant.id && localMerchant.email_owner) {
+              // Segera izinkan akses dari cache lokal & segarkan data di background
+              lastVerifiedMode = 'auth';
+              lastVerifiedAt = Date.now();
+              void hydrateAuthenticatedMerchant(session.user.id, session.user.email || '', {
+                backgroundSync: true,
+              });
+              return 'auth' as const;
+            }
+
+            const merchant = await hydrateAuthenticatedMerchant(
+              session.user.id,
+              session.user.email || ''
+            );
+            if (merchant) return 'auth' as const;
+          }
+        }
+
+        if (storedMode === 'demo') {
+          lastVerifiedMode = 'demo';
+          lastVerifiedAt = Date.now();
+          return 'demo' as const;
+        }
+
+        lastVerifiedMode = 'none';
+        lastVerifiedAt = Date.now();
+        return 'none' as const;
+      } finally {
+        inFlightSessionCheck = null;
+      }
+    })();
+
+    return inFlightSessionCheck;
   },
 };

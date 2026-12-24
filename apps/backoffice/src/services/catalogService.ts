@@ -451,7 +451,7 @@ export const catalogService = {
   },
 
   // Tarik katalog (kategori, produk, varian) dari Supabase Postgres untuk merchant aktif
-  async fetchCatalogFromSupabaseAsync(): Promise<{
+  async fetchCatalogFromSupabaseAsync(force = false): Promise<{
     categories: Kategori[];
     products: ProductWithDetails[];
     connected: boolean;
@@ -466,92 +466,126 @@ export const catalogService = {
     const merchantId = resolveMerchantUuid();
     const demo = merchantId === DEFAULT_MERCHANT_UUID;
 
-    const [{ data: kRows, error: kErr }, { data: pRows, error: pErr }] = await Promise.all([
-      supabase
-        .from('kategori')
-        .select('id, merchant_id, nama, urutan, updated_at, deleted_at')
-        .eq('merchant_id', merchantId)
-        .is('deleted_at', null)
-        .order('urutan', { ascending: true }),
-      supabase
-        .from('produk')
-        .select('id, merchant_id, kategori_id, nama, sku, harga, lacak_stok, updated_at, deleted_at')
-        .eq('merchant_id', merchantId)
-        .is('deleted_at', null)
-        .order('updated_at', { ascending: false }),
-    ]);
-
-    if (kErr || pErr) {
-      return { categories: localCats, products: localProds, connected: false };
-    }
-
-    // Jika toko demo dan Supabase masih kosong, pertahankan katalog demo lokal
-    if (demo && (!kRows || kRows.length === 0) && (!pRows || pRows.length === 0)) {
+    if (
+      !force &&
+      catalogLastMerchantId === merchantId &&
+      Date.now() - catalogLastFetchAt < CATALOG_FETCH_TTL_MS
+    ) {
       return { categories: localCats, products: localProds, connected: true };
     }
 
-    const productIds = (pRows || []).map((p) => String(p.id));
-    let varianByProduct = new Map<string, Varian[]>();
+    if (inFlightCatalogFetch && !force) {
+      return inFlightCatalogFetch;
+    }
 
-    if (productIds.length > 0) {
-      const { data: vRows } = await supabase
-        .from('varian')
-        .select('id, produk_id, nama, selisih_harga, updated_at, deleted_at')
-        .in('produk_id', productIds)
-        .is('deleted_at', null);
+    const task = (async () => {
+      try {
+        const [{ data: kRows, error: kErr }, { data: pRows, error: pErr }] = await Promise.all([
+          supabase
+            .from('kategori')
+            .select('id, merchant_id, nama, urutan, updated_at, deleted_at')
+            .eq('merchant_id', merchantId)
+            .is('deleted_at', null)
+            .order('urutan', { ascending: true }),
+          supabase
+            .from('produk')
+            .select('id, merchant_id, kategori_id, nama, sku, harga, lacak_stok, updated_at, deleted_at')
+            .eq('merchant_id', merchantId)
+            .is('deleted_at', null)
+            .order('updated_at', { ascending: false }),
+        ]);
 
-      if (vRows) {
-        for (const v of vRows) {
-          const pid = String(v.produk_id);
-          const list = varianByProduct.get(pid) || [];
-          list.push({
-            id: String(v.id),
-            produk_id: pid,
-            nama: String(v.nama),
-            selisih_harga: Number(v.selisih_harga || 0),
-            updated_at: String(v.updated_at || new Date().toISOString()),
-            deleted_at: null,
-          });
-          varianByProduct.set(pid, list);
+        if (kErr || pErr) {
+          return { categories: localCats, products: localProds, connected: false };
         }
+
+        // Jika toko demo dan Supabase masih kosong, pertahankan katalog demo lokal
+        if (demo && (!kRows || kRows.length === 0) && (!pRows || pRows.length === 0)) {
+          catalogLastMerchantId = merchantId;
+          catalogLastFetchAt = Date.now();
+          return { categories: localCats, products: localProds, connected: true };
+        }
+
+        const productIds = (pRows || []).map((p) => String(p.id));
+        const varianByProduct = new Map<string, Varian[]>();
+
+        if (productIds.length > 0) {
+          const { data: vRows } = await supabase
+            .from('varian')
+            .select('id, produk_id, nama, selisih_harga, updated_at, deleted_at')
+            .in('produk_id', productIds)
+            .is('deleted_at', null);
+
+          if (vRows) {
+            for (const v of vRows) {
+              const pid = String(v.produk_id);
+              const list = varianByProduct.get(pid) || [];
+              list.push({
+                id: String(v.id),
+                produk_id: pid,
+                nama: String(v.nama),
+                selisih_harga: Number(v.selisih_harga || 0),
+                updated_at: String(v.updated_at || new Date().toISOString()),
+                deleted_at: null,
+              });
+              varianByProduct.set(pid, list);
+            }
+          }
+        }
+
+        const mappedCats: Kategori[] = (kRows || []).map((k) => ({
+          id: String(k.id),
+          merchant_id: String(k.merchant_id),
+          nama: String(k.nama),
+          urutan: Number(k.urutan || 0),
+          updated_at: String(k.updated_at || new Date().toISOString()),
+          deleted_at: null,
+        }));
+
+        const catMap = new Map(mappedCats.map((c) => [c.id, c.nama]));
+        const mappedProds: Array<Produk & { variants: Varian[] }> = (pRows || []).map((p) => ({
+          id: String(p.id),
+          merchant_id: String(p.merchant_id),
+          kategori_id: p.kategori_id ? String(p.kategori_id) : null,
+          nama: String(p.nama),
+          sku: p.sku ? String(p.sku) : null,
+          harga: Number(p.harga || 0),
+          lacak_stok: Boolean(p.lacak_stok),
+          updated_at: String(p.updated_at || new Date().toISOString()),
+          deleted_at: null,
+          variants: varianByProduct.get(String(p.id)) || [],
+        }));
+
+        if (isBrowser()) {
+          localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(mappedCats));
+          localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(mappedProds));
+        }
+
+        catalogLastMerchantId = merchantId;
+        catalogLastFetchAt = Date.now();
+        return {
+          categories: mappedCats,
+          products: mappedProds.map((p) => ({
+            ...p,
+            kategori_nama: p.kategori_id ? catMap.get(p.kategori_id) || 'Tanpa Kategori' : 'Tanpa Kategori',
+          })),
+          connected: true,
+        };
+      } finally {
+        inFlightCatalogFetch = null;
       }
-    }
+    })();
 
-    const mappedCats: Kategori[] = (kRows || []).map((k) => ({
-      id: String(k.id),
-      merchant_id: String(k.merchant_id),
-      nama: String(k.nama),
-      urutan: Number(k.urutan || 0),
-      updated_at: String(k.updated_at || new Date().toISOString()),
-      deleted_at: null,
-    }));
-
-    const catMap = new Map(mappedCats.map((c) => [c.id, c.nama]));
-    const mappedProds: Array<Produk & { variants: Varian[] }> = (pRows || []).map((p) => ({
-      id: String(p.id),
-      merchant_id: String(p.merchant_id),
-      kategori_id: p.kategori_id ? String(p.kategori_id) : null,
-      nama: String(p.nama),
-      sku: p.sku ? String(p.sku) : null,
-      harga: Number(p.harga || 0),
-      lacak_stok: Boolean(p.lacak_stok),
-      updated_at: String(p.updated_at || new Date().toISOString()),
-      deleted_at: null,
-      variants: varianByProduct.get(String(p.id)) || [],
-    }));
-
-    if (isBrowser()) {
-      localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(mappedCats));
-      localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(mappedProds));
-    }
-
-    return {
-      categories: mappedCats,
-      products: mappedProds.map((p) => ({
-        ...p,
-        kategori_nama: p.kategori_id ? catMap.get(p.kategori_id) || 'Tanpa Kategori' : 'Tanpa Kategori',
-      })),
-      connected: true,
-    };
+    inFlightCatalogFetch = task;
+    return task;
   },
 };
+
+const CATALOG_FETCH_TTL_MS = 25_000;
+let catalogLastFetchAt = 0;
+let catalogLastMerchantId: string | null = null;
+let inFlightCatalogFetch: Promise<{
+  categories: Kategori[];
+  products: ProductWithDetails[];
+  connected: boolean;
+}> | null = null;

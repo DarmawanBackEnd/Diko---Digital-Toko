@@ -302,7 +302,7 @@ export default function PengaturanPage() {
 
   useEffect(() => {
     loadProfile();
-    void backofficeStaffService.fetchFromSupabaseAsync().then((res) => {
+    void backofficeStaffService.fetchFromSupabaseAsync({ includeQrisImage: true, force: true }).then((res) => {
       if (res.connected) {
         setNamaToko(res.merchant.nama_toko);
         setJenisUsaha(res.merchant.jenis_usaha);

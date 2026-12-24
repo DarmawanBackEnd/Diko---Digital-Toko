@@ -79,6 +79,19 @@ const DEFAULT_STAFF: StaffMember[] = [
   },
 ];
 
+const STAFF_FETCH_TTL_MS = 30_000;
+let lastStaffFetchAt = 0;
+let lastStaffMerchantId: string | null = null;
+let inFlightStaffFetch: Promise<{
+  merchant: MerchantProfile;
+  staff: StaffMember[];
+  connected: boolean;
+}> | null = null;
+
+function invalidateStaffCache(): void {
+  lastStaffFetchAt = 0;
+}
+
 function isBrowser(): boolean {
   return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
 }
@@ -349,7 +362,10 @@ export const backofficeStaffService = {
     return updated;
   },
 
-  async fetchFromSupabaseAsync(): Promise<{
+  async fetchFromSupabaseAsync(options?: {
+    includeQrisImage?: boolean;
+    force?: boolean;
+  }): Promise<{
     merchant: MerchantProfile;
     staff: StaffMember[];
     connected: boolean;
@@ -364,56 +380,112 @@ export const backofficeStaffService = {
     const merchantId = UUID_REGEX.test(currentMerchant.id)
       ? currentMerchant.id
       : DEFAULT_MERCHANT_UUID;
+    const includeQrisImage = Boolean(options?.includeQrisImage) || !currentMerchant.qris_image_url;
+    const force = Boolean(options?.force);
 
-    const { data: mRow } = await supabase
-      .from('merchant')
-      .select(
-        'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing, created_at'
-      )
-      .eq('id', merchantId)
-      .maybeSingle();
-
-    let nextMerchant = currentMerchant;
-    if (mRow) {
-      nextMerchant = {
-        ...currentMerchant,
-        id: mRow.id,
-        nama_toko: mRow.nama,
-        jenis_usaha: (mRow.jenis_usaha as 'fnb' | 'retail') || 'fnb',
-        alamat: mRow.alamat ?? currentMerchant.alamat,
-        telepon: mRow.telepon ?? currentMerchant.telepon,
-        footer_struk: mRow.footer_struk ?? currentMerchant.footer_struk,
-        qris_image_url: mRow.qris_image_url ?? undefined,
-        qris_payload: mRow.qris_payload ?? undefined,
-        email_owner: mRow.email_owner || currentMerchant.email_owner,
-        kode_pairing: mRow.kode_pairing || currentMerchant.kode_pairing,
-        terdaftar_pada: mRow.created_at || currentMerchant.terdaftar_pada,
-      };
-      this.saveMerchant(nextMerchant);
+    if (
+      !force &&
+      !includeQrisImage &&
+      lastStaffMerchantId === merchantId &&
+      Date.now() - lastStaffFetchAt < STAFF_FETCH_TTL_MS
+    ) {
+      return { merchant: currentMerchant, staff: currentStaff, connected: true };
     }
 
-    const { data: pRows } = await supabase
-      .from('pengguna')
-      .select('id, nama, email, pin_hash, peran, aktif, is_primary_owner, updated_at')
-      .eq('merchant_id', merchantId)
-      .order('is_primary_owner', { ascending: false });
-
-    let nextStaff = currentStaff;
-    if (pRows && pRows.length > 0) {
-      nextStaff = pRows.map((r) => ({
-        id: r.id,
-        nama: r.nama,
-        email: r.email || undefined,
-        peran: r.peran as PeranPengguna,
-        pin: r.pin_hash,
-        aktif: Boolean(r.aktif),
-        isPrimaryOwner: Boolean(r.is_primary_owner),
-        dibuat_pada: r.updated_at || new Date().toISOString(),
-      }));
-      this.saveStaffList(nextStaff);
+    if (inFlightStaffFetch && !force) {
+      return inFlightStaffFetch;
     }
 
-    return { merchant: nextMerchant, staff: nextStaff, connected: Boolean(mRow) };
+    interface MerchantSelectRow {
+      id: string;
+      nama: string;
+      jenis_usaha: string | null;
+      alamat: string | null;
+      telepon: string | null;
+      footer_struk: string | null;
+      qris_image_url?: string | null;
+      qris_payload: string | null;
+      email_owner: string | null;
+      kode_pairing: string | null;
+      created_at: string | null;
+    }
+
+    const task = (async () => {
+      try {
+        const merchantQuery = includeQrisImage
+          ? supabase
+              .from('merchant')
+              .select(
+                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing, created_at'
+              )
+              .eq('id', merchantId)
+              .maybeSingle()
+          : supabase
+              .from('merchant')
+              .select(
+                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_payload, email_owner, kode_pairing, created_at'
+              )
+              .eq('id', merchantId)
+              .maybeSingle();
+
+        const [merchantRes, { data: pRows }] = await Promise.all([
+          merchantQuery,
+          supabase
+            .from('pengguna')
+            .select('id, nama, email, pin_hash, peran, aktif, is_primary_owner, updated_at')
+            .eq('merchant_id', merchantId)
+            .order('is_primary_owner', { ascending: false }),
+        ]);
+
+        const mRow = merchantRes.data as MerchantSelectRow | null;
+
+        let nextMerchant = currentMerchant;
+        if (mRow) {
+          nextMerchant = {
+            ...currentMerchant,
+            id: mRow.id,
+            nama_toko: mRow.nama,
+            jenis_usaha: (mRow.jenis_usaha as 'fnb' | 'retail') || 'fnb',
+            alamat: mRow.alamat ?? currentMerchant.alamat,
+            telepon: mRow.telepon ?? currentMerchant.telepon,
+            footer_struk: mRow.footer_struk ?? currentMerchant.footer_struk,
+            qris_image_url:
+              mRow.qris_image_url !== undefined
+                ? mRow.qris_image_url ?? undefined
+                : currentMerchant.qris_image_url,
+            qris_payload: mRow.qris_payload ?? undefined,
+            email_owner: mRow.email_owner || currentMerchant.email_owner,
+            kode_pairing: mRow.kode_pairing || currentMerchant.kode_pairing,
+            terdaftar_pada: mRow.created_at || currentMerchant.terdaftar_pada,
+          };
+          this.saveMerchant(nextMerchant);
+        }
+
+        let nextStaff = currentStaff;
+        if (pRows && pRows.length > 0) {
+          nextStaff = pRows.map((r) => ({
+            id: r.id,
+            nama: r.nama,
+            email: r.email || undefined,
+            peran: r.peran as PeranPengguna,
+            pin: r.pin_hash,
+            aktif: Boolean(r.aktif),
+            isPrimaryOwner: Boolean(r.is_primary_owner),
+            dibuat_pada: r.updated_at || new Date().toISOString(),
+          }));
+          this.saveStaffList(nextStaff);
+        }
+
+        lastStaffMerchantId = merchantId;
+        lastStaffFetchAt = Date.now();
+        return { merchant: nextMerchant, staff: nextStaff, connected: Boolean(mRow) };
+      } finally {
+        inFlightStaffFetch = null;
+      }
+    })();
+
+    inFlightStaffFetch = task;
+    return task;
   },
 
   async updateMerchantProfileAsync(patch: {
@@ -453,6 +525,7 @@ export const backofficeStaffService = {
     };
 
     this.saveMerchant(updated);
+    invalidateStaffCache();
 
     const supabase = getSupabaseClient();
     const merchantId = UUID_REGEX.test(updated.id) ? updated.id : DEFAULT_MERCHANT_UUID;

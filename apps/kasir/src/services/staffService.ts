@@ -87,6 +87,11 @@ function generatePairingCode(): string {
   return `DKO-${num}`;
 }
 
+const STAFF_SYNC_TTL_MS = 45_000;
+let lastKasirStaffSyncAt = 0;
+let lastKasirStaffMerchantId: string | null = null;
+let inFlightKasirStaffSync: Promise<{ synced: boolean; staffCount: number }> | null = null;
+
 export const kasirStaffService = {
   getDeviceProfile(): LocalMerchantDevice {
     try {
@@ -243,7 +248,10 @@ export const kasirStaffService = {
   /**
    * Tarik daftar staf aktif & info toko satu arah dari Supabase → Perangkat Kasir (Rule 2.5)
    */
-  async syncFromSupabaseAsync(): Promise<{ synced: boolean; staffCount: number }> {
+  async syncFromSupabaseAsync(options?: {
+    includeQrisImage?: boolean;
+    force?: boolean;
+  }): Promise<{ synced: boolean; staffCount: number }> {
     const supabase = getSupabaseClient();
     if (!supabase || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       return { synced: false, staffCount: this.getActiveStaff().length };
@@ -253,56 +261,112 @@ export const kasirStaffService = {
     const merchantId = UUID_REGEX.test(current.merchantId)
       ? current.merchantId
       : DEFAULT_MERCHANT_UUID;
+    const includeQrisImage = Boolean(options?.includeQrisImage) || !current.qrisImageUrl;
+    const force = Boolean(options?.force);
+
+    if (
+      !force &&
+      !includeQrisImage &&
+      lastKasirStaffMerchantId === merchantId &&
+      Date.now() - lastKasirStaffSyncAt < STAFF_SYNC_TTL_MS
+    ) {
+      return { synced: false, staffCount: this.getActiveStaff().length };
+    }
+
+    if (inFlightKasirStaffSync && !force) {
+      return inFlightKasirStaffSync;
+    }
 
     // Lapis Pengaman 1: jaga counter nomor struk lokal tetap di atas server saat online
     void transactionService.syncReceiptCounterFromSupabaseAsync(merchantId, current.kodePerangkat);
 
-    const { data: merchantRow } = await supabase
-      .from('merchant')
-      .select(
-        'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing'
-      )
-      .eq('id', merchantId)
-      .maybeSingle();
-
-    if (merchantRow) {
-      this.saveDeviceProfile({
-        ...current,
-        merchantId: merchantRow.id,
-        namaToko: merchantRow.nama,
-        jenisUsaha: (merchantRow.jenis_usaha as 'fnb' | 'retail') || 'fnb',
-        alamat: merchantRow.alamat || undefined,
-        telepon: merchantRow.telepon || undefined,
-        footerStruk: merchantRow.footer_struk || undefined,
-        qrisImageUrl: merchantRow.qris_image_url || undefined,
-        qrisPayload: merchantRow.qris_payload || undefined,
-        emailOwner: merchantRow.email_owner || current.emailOwner,
-        kodePairing: merchantRow.kode_pairing || current.kodePairing,
-      });
+    interface KasirMerchantRow {
+      id: string;
+      nama: string;
+      jenis_usaha: string | null;
+      alamat: string | null;
+      telepon: string | null;
+      footer_struk: string | null;
+      qris_image_url?: string | null;
+      qris_payload: string | null;
+      email_owner: string | null;
+      kode_pairing: string | null;
     }
 
-    const { data: staffRows } = await supabase
-      .from('pengguna')
-      .select('id, nama, email, pin_hash, peran, aktif, is_primary_owner, updated_at')
-      .eq('merchant_id', merchantId)
-      .order('is_primary_owner', { ascending: false });
+    const task = (async () => {
+      try {
+        const merchantQuery = includeQrisImage
+          ? supabase
+              .from('merchant')
+              .select(
+                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing'
+              )
+              .eq('id', merchantId)
+              .maybeSingle()
+          : supabase
+              .from('merchant')
+              .select(
+                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_payload, email_owner, kode_pairing'
+              )
+              .eq('id', merchantId)
+              .maybeSingle();
 
-    if (staffRows && staffRows.length > 0) {
-      const mapped: LocalStaffMember[] = staffRows.map((r) => ({
-        id: r.id,
-        nama: r.nama,
-        email: r.email || undefined,
-        peran: r.peran as PeranPengguna,
-        pin: r.pin_hash,
-        aktif: Boolean(r.aktif),
-        isPrimaryOwner: Boolean(r.is_primary_owner),
-        dibuat_pada: r.updated_at || new Date().toISOString(),
-      }));
-      this.saveStaffList(mapped);
-      return { synced: true, staffCount: mapped.filter((s) => s.aktif).length };
-    }
+        const [merchantRes, { data: staffRows }] = await Promise.all([
+          merchantQuery,
+          supabase
+            .from('pengguna')
+            .select('id, nama, email, pin_hash, peran, aktif, is_primary_owner, updated_at')
+            .eq('merchant_id', merchantId)
+            .order('is_primary_owner', { ascending: false }),
+        ]);
 
-    return { synced: Boolean(merchantRow), staffCount: this.getActiveStaff().length };
+        const merchantRow = merchantRes.data as KasirMerchantRow | null;
+
+        if (merchantRow) {
+          this.saveDeviceProfile({
+            ...current,
+            merchantId: merchantRow.id,
+            namaToko: merchantRow.nama,
+            jenisUsaha: (merchantRow.jenis_usaha as 'fnb' | 'retail') || 'fnb',
+            alamat: merchantRow.alamat || undefined,
+            telepon: merchantRow.telepon || undefined,
+            footerStruk: merchantRow.footer_struk || undefined,
+            qrisImageUrl:
+              merchantRow.qris_image_url !== undefined
+                ? merchantRow.qris_image_url || undefined
+                : current.qrisImageUrl,
+            qrisPayload: merchantRow.qris_payload || undefined,
+            emailOwner: merchantRow.email_owner || current.emailOwner,
+            kodePairing: merchantRow.kode_pairing || current.kodePairing,
+          });
+        }
+
+        lastKasirStaffMerchantId = merchantId;
+        lastKasirStaffSyncAt = Date.now();
+
+        if (staffRows && staffRows.length > 0) {
+          const mapped: LocalStaffMember[] = staffRows.map((r) => ({
+            id: r.id,
+            nama: r.nama,
+            email: r.email || undefined,
+            peran: r.peran as PeranPengguna,
+            pin: r.pin_hash,
+            aktif: Boolean(r.aktif),
+            isPrimaryOwner: Boolean(r.is_primary_owner),
+            dibuat_pada: r.updated_at || new Date().toISOString(),
+          }));
+          this.saveStaffList(mapped);
+          return { synced: true, staffCount: mapped.filter((s) => s.aktif).length };
+        }
+
+        return { synced: Boolean(merchantRow), staffCount: this.getActiveStaff().length };
+      } finally {
+        inFlightKasirStaffSync = null;
+      }
+    })();
+
+    inFlightKasirStaffSync = task;
+    return task;
   },
 
   /**
@@ -371,9 +435,9 @@ export const kasirStaffService = {
       this.saveDeviceProfile(updated);
 
       const [staffRes, catalogRes] = await Promise.all([
-        this.syncFromSupabaseAsync(),
-        catalogService.syncFromSupabaseAsync(mRow.id),
-        warehouseService.syncFromSupabaseAsync(mRow.id),
+        this.syncFromSupabaseAsync({ includeQrisImage: false, force: true }),
+        catalogService.syncFromSupabaseAsync(mRow.id, true),
+        warehouseService.syncFromSupabaseAsync(mRow.id, true),
         transactionService.syncReceiptCounterFromSupabaseAsync(mRow.id, updated.kodePerangkat),
       ]);
 

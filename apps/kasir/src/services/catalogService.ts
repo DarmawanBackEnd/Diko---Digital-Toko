@@ -459,7 +459,7 @@ export const catalogService = {
   /**
    * Tarik katalog 1-arah (Kategori, Produk, Varian) dari Supabase → SQLite/localStorage Kasir (Rule 2.5)
    */
-  async syncFromSupabaseAsync(merchantIdOverride?: string): Promise<{
+  async syncFromSupabaseAsync(merchantIdOverride?: string, force = false): Promise<{
     synced: boolean;
     categoryCount: number;
     productCount: number;
@@ -479,22 +479,11 @@ export const catalogService = {
         : resolveMerchantUuid();
     const demo = merchantId === DEFAULT_MERCHANT_UUID;
 
-    const [{ data: kRows, error: kErr }, { data: pRows, error: pErr }] = await Promise.all([
-      supabase
-        .from('kategori')
-        .select('id, merchant_id, nama, urutan, updated_at, deleted_at')
-        .eq('merchant_id', merchantId)
-        .is('deleted_at', null)
-        .order('urutan', { ascending: true }),
-      supabase
-        .from('produk')
-        .select('id, merchant_id, kategori_id, nama, sku, harga, lacak_stok, updated_at, deleted_at')
-        .eq('merchant_id', merchantId)
-        .is('deleted_at', null)
-        .order('updated_at', { ascending: false }),
-    ]);
-
-    if (kErr || pErr) {
+    if (
+      !force &&
+      kasirCatLastMerchantId === merchantId &&
+      Date.now() - kasirCatLastSyncAt < KASIR_CATALOG_TTL_MS
+    ) {
       return {
         synced: false,
         categoryCount: this.getCategories().length,
@@ -502,72 +491,121 @@ export const catalogService = {
       };
     }
 
-    if (demo && (!kRows || kRows.length === 0) && (!pRows || pRows.length === 0)) {
-      return {
-        synced: true,
-        categoryCount: this.getCategories().length,
-        productCount: this.getProducts().length,
-      };
+    if (inFlightKasirCatSync && !force) {
+      return inFlightKasirCatSync;
     }
 
-    const productIds = (pRows || []).map((p) => String(p.id));
-    const varianByProduct = new Map<string, Varian[]>();
+    const task = (async () => {
+      try {
+        const [{ data: kRows, error: kErr }, { data: pRows, error: pErr }] = await Promise.all([
+          supabase
+            .from('kategori')
+            .select('id, merchant_id, nama, urutan, updated_at, deleted_at')
+            .eq('merchant_id', merchantId)
+            .is('deleted_at', null)
+            .order('urutan', { ascending: true }),
+          supabase
+            .from('produk')
+            .select('id, merchant_id, kategori_id, nama, sku, harga, lacak_stok, updated_at, deleted_at')
+            .eq('merchant_id', merchantId)
+            .is('deleted_at', null)
+            .order('updated_at', { ascending: false }),
+        ]);
 
-    if (productIds.length > 0) {
-      const { data: vRows } = await supabase
-        .from('varian')
-        .select('id, produk_id, nama, selisih_harga, updated_at, deleted_at')
-        .in('produk_id', productIds)
-        .is('deleted_at', null);
-
-      if (vRows) {
-        for (const v of vRows) {
-          const pid = String(v.produk_id);
-          const list = varianByProduct.get(pid) || [];
-          list.push({
-            id: String(v.id),
-            produk_id: pid,
-            nama: String(v.nama),
-            selisih_harga: Number(v.selisih_harga || 0),
-            updated_at: String(v.updated_at || new Date().toISOString()),
-            deleted_at: null,
-          });
-          varianByProduct.set(pid, list);
+        if (kErr || pErr) {
+          return {
+            synced: false,
+            categoryCount: this.getCategories().length,
+            productCount: this.getProducts().length,
+          };
         }
+
+        if (demo && (!kRows || kRows.length === 0) && (!pRows || pRows.length === 0)) {
+          kasirCatLastMerchantId = merchantId;
+          kasirCatLastSyncAt = Date.now();
+          return {
+            synced: true,
+            categoryCount: this.getCategories().length,
+            productCount: this.getProducts().length,
+          };
+        }
+
+        const productIds = (pRows || []).map((p) => String(p.id));
+        const varianByProduct = new Map<string, Varian[]>();
+
+        if (productIds.length > 0) {
+          const { data: vRows } = await supabase
+            .from('varian')
+            .select('id, produk_id, nama, selisih_harga, updated_at, deleted_at')
+            .in('produk_id', productIds)
+            .is('deleted_at', null);
+
+          if (vRows) {
+            for (const v of vRows) {
+              const pid = String(v.produk_id);
+              const list = varianByProduct.get(pid) || [];
+              list.push({
+                id: String(v.id),
+                produk_id: pid,
+                nama: String(v.nama),
+                selisih_harga: Number(v.selisih_harga || 0),
+                updated_at: String(v.updated_at || new Date().toISOString()),
+                deleted_at: null,
+              });
+              varianByProduct.set(pid, list);
+            }
+          }
+        }
+
+        const mappedCats: Kategori[] = (kRows || []).map((k) => ({
+          id: String(k.id),
+          merchant_id: String(k.merchant_id),
+          nama: String(k.nama),
+          urutan: Number(k.urutan || 0),
+          updated_at: String(k.updated_at || new Date().toISOString()),
+          deleted_at: null,
+        }));
+
+        const mappedProds: Array<Produk & { variants: Varian[] }> = (pRows || []).map((p) => ({
+          id: String(p.id),
+          merchant_id: String(p.merchant_id),
+          kategori_id: p.kategori_id ? String(p.kategori_id) : null,
+          nama: String(p.nama),
+          sku: p.sku ? String(p.sku) : null,
+          harga: Number(p.harga || 0),
+          lacak_stok: Boolean(p.lacak_stok),
+          updated_at: String(p.updated_at || new Date().toISOString()),
+          deleted_at: null,
+          variants: varianByProduct.get(String(p.id)) || [],
+        }));
+
+        if (isBrowser()) {
+          localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(mappedCats));
+          localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(mappedProds));
+        }
+
+        kasirCatLastMerchantId = merchantId;
+        kasirCatLastSyncAt = Date.now();
+        return {
+          synced: true,
+          categoryCount: mappedCats.length,
+          productCount: mappedProds.length,
+        };
+      } finally {
+        inFlightKasirCatSync = null;
       }
-    }
+    })();
 
-    const mappedCats: Kategori[] = (kRows || []).map((k) => ({
-      id: String(k.id),
-      merchant_id: String(k.merchant_id),
-      nama: String(k.nama),
-      urutan: Number(k.urutan || 0),
-      updated_at: String(k.updated_at || new Date().toISOString()),
-      deleted_at: null,
-    }));
-
-    const mappedProds: Array<Produk & { variants: Varian[] }> = (pRows || []).map((p) => ({
-      id: String(p.id),
-      merchant_id: String(p.merchant_id),
-      kategori_id: p.kategori_id ? String(p.kategori_id) : null,
-      nama: String(p.nama),
-      sku: p.sku ? String(p.sku) : null,
-      harga: Number(p.harga || 0),
-      lacak_stok: Boolean(p.lacak_stok),
-      updated_at: String(p.updated_at || new Date().toISOString()),
-      deleted_at: null,
-      variants: varianByProduct.get(String(p.id)) || [],
-    }));
-
-    if (isBrowser()) {
-      localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(mappedCats));
-      localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(mappedProds));
-    }
-
-    return {
-      synced: true,
-      categoryCount: mappedCats.length,
-      productCount: mappedProds.length,
-    };
+    inFlightKasirCatSync = task;
+    return task;
   },
 };
+
+const KASIR_CATALOG_TTL_MS = 45_000;
+let kasirCatLastSyncAt = 0;
+let kasirCatLastMerchantId: string | null = null;
+let inFlightKasirCatSync: Promise<{
+  synced: boolean;
+  categoryCount: number;
+  productCount: number;
+}> | null = null;

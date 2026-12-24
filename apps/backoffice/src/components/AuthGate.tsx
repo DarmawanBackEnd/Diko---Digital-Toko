@@ -1,7 +1,7 @@
 'use client';
 
 // Penjaga Sesi Backoffice Diko — mengarahkan pengguna tanpa sesi ke halaman /masuk
-// Halaman publik (/masuk dan /daftar) tetap dapat diakses langsung tanpa login.
+// Optimistik: tidak menampilkan splash screen loading ulang saat berpindah antar-menu sidebar.
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
@@ -12,9 +12,15 @@ const PUBLIC_PATHS = ['/masuk', '/daftar'];
 export function AuthGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [status, setStatus] = useState<'checking' | 'allowed'>('checking');
-
   const isPublic = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+
+  const [status, setStatus] = useState<'checking' | 'allowed'>(() => {
+    if (isPublic) return 'allowed';
+    if (typeof window !== 'undefined' && authService.getSessionMode() !== 'none') {
+      return 'allowed';
+    }
+    return 'checking';
+  });
 
   useEffect(() => {
     let active = true;
@@ -26,7 +32,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
       };
     }
 
-    setStatus('checking');
+    // Jika sesi lokal sudah ada, langsung tampilkan halaman tanpa memblokir dengan splash screen
+    if (authService.getSessionMode() !== 'none') {
+      setStatus('allowed');
+    } else {
+      setStatus('checking');
+    }
+
     void authService.checkSessionAsync().then((mode) => {
       if (!active) return;
       if (mode === 'none') {
@@ -39,7 +51,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [pathname, isPublic, router]);
+  }, [isPublic, router]);
 
   if (isPublic) {
     return <>{children}</>;
