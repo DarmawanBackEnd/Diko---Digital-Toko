@@ -14,13 +14,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const router = useRouter();
   const isPublic = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 
-  const [status, setStatus] = useState<'checking' | 'allowed'>(() => {
-    if (isPublic) return 'allowed';
-    if (typeof window !== 'undefined' && authService.getSessionMode() !== 'none') {
-      return 'allowed';
-    }
-    return 'checking';
-  });
+  const [status, setStatus] = useState<'checking' | 'allowed'>(isPublic ? 'allowed' : 'checking');
 
   useEffect(() => {
     let active = true;
