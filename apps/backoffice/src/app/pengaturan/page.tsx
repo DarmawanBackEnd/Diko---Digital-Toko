@@ -22,6 +22,7 @@ import {
   Clock,
   ChevronDown,
   ChevronUp,
+  RefreshCw,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
@@ -102,6 +103,7 @@ export default function PengaturanPage() {
   const [waPreviewMessage, setWaPreviewMessage] = useState('');
   const [showWaEnvGuide, setShowWaEnvGuide] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -618,6 +620,25 @@ export default function PengaturanPage() {
     if (eventType === 'shift_close') return 'Tutup Shift';
     if (eventType === 'tx_void') return 'Alert Void';
     return 'Tes Kirim';
+  };
+
+  const handleRetryWaLog = async (logId: string) => {
+    setErrorMsg('');
+    setRetryingLogId(logId);
+    const merchant = backofficeStaffService.getMerchant();
+    const res = await whatsappService.retryFailedLogAsync(merchant.id, logId);
+    setRetryingLogId(null);
+
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Gagal mengirim ulang notifikasi WhatsApp.');
+    } else if (res.status === 'simulated') {
+      showToast(`Simulasi kirim ulang dicatat untuk ${res.targetPhone}.`);
+    } else {
+      showToast(`Pesan WhatsApp berhasil dikirim ulang ke ${res.targetPhone}.`);
+    }
+
+    const updatedLogs = await whatsappService.fetchLogsAsync(merchant.id);
+    setWaLogs(updatedLogs);
   };
 
   const formatLogTime = (iso: string): string => {
@@ -1597,8 +1618,41 @@ export default function PengaturanPage() {
                                 }}
                               >
                                 {log.error_message && (
-                                  <div style={{ fontSize: 11, color: '#B8504B', marginBottom: 6, fontWeight: 600 }}>
-                                    Error: {log.error_message}
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: 8,
+                                      flexWrap: 'wrap',
+                                      marginBottom: 8,
+                                    }}
+                                  >
+                                    <div style={{ fontSize: 11, color: '#B8504B', fontWeight: 600 }}>
+                                      Error: {log.error_message}
+                                    </div>
+                                    {log.status === 'failed' && (
+                                      <button
+                                        type="button"
+                                        disabled={retryingLogId === log.id}
+                                        onClick={() => void handleRetryWaLog(log.id)}
+                                        className="bo-btn bo-btn-secondary"
+                                        style={{
+                                          height: 28,
+                                          padding: '0 10px',
+                                          fontSize: 11,
+                                          fontWeight: 700,
+                                          gap: 5,
+                                        }}
+                                      >
+                                        <RefreshCw size={12} />
+                                        <span>
+                                          {retryingLogId === log.id
+                                            ? 'Mengirim...'
+                                            : 'Kirim Ulang Sekarang'}
+                                        </span>
+                                      </button>
+                                    )}
                                   </div>
                                 )}
                                 <pre

@@ -162,4 +162,44 @@ export const whatsappService = {
       };
     }
   },
+
+  async retryFailedLogAsync(
+    merchantId: string,
+    retryLogId: string
+  ): Promise<SendOwnerWaResponse> {
+    try {
+      const res = await fetch('/api/notifications/whatsapp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ merchantId, retryLogId }),
+      });
+      const data = (await res.json()) as SendOwnerWaResponse;
+
+      if (data.logId && data.status && data.provider) {
+        const existing = getLocalLogs();
+        const updated = existing.map((item) =>
+          item.id === data.logId
+            ? {
+                ...item,
+                status: data.status!,
+                provider: data.provider!,
+                error_message: data.error || null,
+                created_at: data.createdAt || item.created_at,
+              }
+            : item
+        );
+        saveLocalLogs(updated);
+      }
+
+      return data;
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menghubungi endpoint kirim ulang WhatsApp.',
+      };
+    }
+  },
 };

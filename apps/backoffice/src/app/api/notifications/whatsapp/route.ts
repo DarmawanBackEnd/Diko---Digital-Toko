@@ -143,6 +143,70 @@ export async function POST(request: Request) {
     );
   }
 
+  const supabase = getServerSupabaseClient();
+
+  // Mode kirim ulang manual dari log yang sebelumnya gagal
+  const retryLogId = typeof rawBody.retryLogId === 'string' ? rawBody.retryLogId.trim() : '';
+  if (retryLogId) {
+    if (!UUID_REGEX.test(retryLogId)) {
+      return NextResponse.json(
+        { ok: false, error: 'retryLogId UUID tidak valid.' },
+        { status: 400, headers: CORS_HEADERS }
+      );
+    }
+    if (!supabase) {
+      return NextResponse.json(
+        { ok: false, error: 'Koneksi database Supabase tidak tersedia di server.' },
+        { status: 500, headers: CORS_HEADERS }
+      );
+    }
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('notifikasi_wa_log')
+      .select('id, merchant_id, event_type, target_phone, message_preview, status')
+      .eq('id', retryLogId)
+      .eq('merchant_id', merchantId)
+      .maybeSingle();
+
+    if (fetchErr || !existing) {
+      return NextResponse.json(
+        { ok: false, error: 'Riwayat log tidak ditemukan untuk dikirim ulang.' },
+        { status: 404, headers: CORS_HEADERS }
+      );
+    }
+
+    const sendRes = await sendWhatsappMessage(
+      String(existing.target_phone),
+      String(existing.message_preview)
+    );
+    const updatedAtIso = new Date().toISOString();
+
+    await supabase
+      .from('notifikasi_wa_log')
+      .update({
+        provider: sendRes.provider,
+        status: sendRes.status,
+        error_message: sendRes.error || null,
+        created_at: updatedAtIso,
+      })
+      .eq('id', retryLogId)
+      .eq('merchant_id', merchantId);
+
+    return NextResponse.json(
+      {
+        ok: sendRes.ok,
+        provider: sendRes.provider,
+        status: sendRes.status,
+        targetPhone: String(existing.target_phone),
+        messagePreview: String(existing.message_preview),
+        logId: String(existing.id),
+        createdAt: updatedAtIso,
+        error: sendRes.error,
+      },
+      { status: sendRes.ok ? 200 : 502, headers: CORS_HEADERS }
+    );
+  }
+
   if (!isEventType(rawBody.eventType)) {
     return NextResponse.json(
       { ok: false, error: 'eventType harus salah satu dari: test, shift_close, tx_void.' },
@@ -161,7 +225,6 @@ export async function POST(request: Request) {
   const bodyNamaToko =
     typeof rawBody.namaToko === 'string' ? rawBody.namaToko.trim() : '';
 
-  const supabase = getServerSupabaseClient();
   let merchant: MerchantRow | null = null;
 
   if (supabase) {
@@ -198,23 +261,27 @@ export async function POST(request: Request) {
     );
   }
 
-  // Idempotensi server: jangan kirim dua kali untuk refKey yang sama
+  // Idempotensi server: lewati jika sudah terkirim/simulasi, izinkan retry jika sebelumnya gagal
+  let existingFailedLogId: string | null = null;
   if (refKey && supabase) {
     const { data: existingLog } = await supabase
       .from('notifikasi_wa_log')
-      .select('id')
+      .select('id, status')
       .eq('merchant_id', merchantId)
       .eq('ref_key', refKey)
       .maybeSingle();
     if (existingLog) {
-      return NextResponse.json(
-        {
-          ok: true,
-          skipped: true,
-          reason: 'Notifikasi sudah pernah dikirim (idempoten).',
-        },
-        { headers: CORS_HEADERS }
-      );
+      if (existingLog.status !== 'failed') {
+        return NextResponse.json(
+          {
+            ok: true,
+            skipped: true,
+            reason: 'Notifikasi sudah pernah dikirim (idempoten).',
+          },
+          { headers: CORS_HEADERS }
+        );
+      }
+      existingFailedLogId = String(existingLog.id);
     }
   }
 
@@ -258,23 +325,42 @@ export async function POST(request: Request) {
   }
 
   const sendRes = await sendWhatsappMessage(targetPhone, message);
-  const logId = generateId();
+  const nowIso = new Date().toISOString();
+  const logId = existingFailedLogId || generateId();
 
   if (supabase && merchant) {
-    const { error: logErr } = await supabase.from('notifikasi_wa_log').insert({
-      id: logId,
-      merchant_id: merchantId,
-      event_type: eventType,
-      ref_key: refKey,
-      target_phone: targetPhone,
-      provider: sendRes.provider,
-      status: sendRes.status,
-      message_preview: message,
-      error_message: sendRes.error || null,
-    });
-    // Abaikan konflik duplikat idempoten (23505) bila dua request masuk bersamaan
-    if (logErr && logErr.code !== '23505') {
-      console.error('Gagal mencatat notifikasi_wa_log:', logErr.message);
+    if (existingFailedLogId) {
+      const { error: updateErr } = await supabase
+        .from('notifikasi_wa_log')
+        .update({
+          target_phone: targetPhone,
+          provider: sendRes.provider,
+          status: sendRes.status,
+          message_preview: message,
+          error_message: sendRes.error || null,
+          created_at: nowIso,
+        })
+        .eq('id', existingFailedLogId)
+        .eq('merchant_id', merchantId);
+      if (updateErr) {
+        console.error('Gagal memperbarui notifikasi_wa_log:', updateErr.message);
+      }
+    } else {
+      const { error: logErr } = await supabase.from('notifikasi_wa_log').insert({
+        id: logId,
+        merchant_id: merchantId,
+        event_type: eventType,
+        ref_key: refKey,
+        target_phone: targetPhone,
+        provider: sendRes.provider,
+        status: sendRes.status,
+        message_preview: message,
+        error_message: sendRes.error || null,
+      });
+      // Abaikan konflik duplikat idempoten (23505) bila dua request masuk bersamaan
+      if (logErr && logErr.code !== '23505') {
+        console.error('Gagal mencatat notifikasi_wa_log:', logErr.message);
+      }
     }
   }
 
@@ -286,7 +372,7 @@ export async function POST(request: Request) {
       targetPhone,
       messagePreview: message,
       logId,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
       error: sendRes.error,
     },
     { status: sendRes.ok ? 200 : 502, headers: CORS_HEADERS }

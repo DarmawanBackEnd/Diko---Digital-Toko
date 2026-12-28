@@ -184,8 +184,34 @@ export function formatTxVoidOwnerMessage(
   ].join('\n');
 }
 
+function extractFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return 'Gagal menghubungi server Fonnte.';
+  if (err.name === 'AbortError') {
+    return 'Timeout koneksi ke api.fonnte.com (>12 detik).';
+  }
+  const cause = (err as Error & { cause?: unknown }).cause;
+  if (cause && typeof cause === 'object') {
+    const c = cause as { code?: unknown; message?: unknown };
+    const parts = [
+      typeof c.code === 'string' ? c.code : '',
+      typeof c.message === 'string' ? c.message : '',
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      return `${err.message} (${parts.join(': ')})`;
+    }
+  } else if (typeof cause === 'string' && cause.trim()) {
+    return `${err.message} (${cause.trim()})`;
+  }
+  return err.message || 'Gagal menghubungi server Fonnte.';
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Mengirim pesan WhatsApp ke nomor Owner menggunakan Fonnte (atau Mode Simulasi jika token belum diisi).
+ * Dilengkapi timeout 12 detik, auto-retry 1x untuk gangguan jaringan/HTTP 5xx, dan detail error cause.
  * Tidak pernah melempar exception; seluruh kegagalan dikembalikan terstruktur.
  */
 export async function sendWhatsappMessage(
@@ -199,41 +225,69 @@ export async function sendWhatsappMessage(
   }
 
   const token = (process.env.FONNTE_TOKEN || '').trim();
-  try {
-    const body = new URLSearchParams({
-      target: targetPhone,
-      message,
-      countryCode: '62',
-    });
-    const res = await fetch('https://api.fonnte.com/send', {
-      method: 'POST',
-      headers: {
-        Authorization: token,
-      },
-      body,
-    });
+  const maxAttempts = 2;
+  let lastError = 'Gagal menghubungi server Fonnte.';
 
-    const data = (await res.json().catch(() => null)) as {
-      status?: boolean;
-      reason?: string;
-    } | null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
 
-    if (!res.ok || data?.status === false) {
-      return {
-        ok: false,
-        provider: 'fonnte',
-        status: 'failed',
-        error: data?.reason || `HTTP ${res.status} dari Fonnte`,
-      };
+    try {
+      const body = new URLSearchParams({
+        target: targetPhone,
+        message,
+        countryCode: '62',
+      });
+      const res = await fetch('https://api.fonnte.com/send', {
+        method: 'POST',
+        headers: {
+          Authorization: token,
+        },
+        body,
+        signal: controller.signal,
+      });
+
+      const data = (await res.json().catch(() => null)) as {
+        status?: boolean;
+        reason?: string;
+      } | null;
+
+      if (res.ok && data?.status !== false) {
+        return { ok: true, provider: 'fonnte', status: 'sent' };
+      }
+
+      lastError = data?.reason || `HTTP ${res.status} dari Fonnte`;
+
+      // Hanya retry otomatis untuk gangguan server 5xx
+      if (res.status < 500 || attempt === maxAttempts) {
+        return {
+          ok: false,
+          provider: 'fonnte',
+          status: 'failed',
+          error: lastError,
+        };
+      }
+    } catch (err) {
+      lastError = extractFetchError(err);
+      if (attempt === maxAttempts) {
+        return {
+          ok: false,
+          provider: 'fonnte',
+          status: 'failed',
+          error: lastError,
+        };
+      }
+    } finally {
+      clearTimeout(timer);
     }
 
-    return { ok: true, provider: 'fonnte', status: 'sent' };
-  } catch (err) {
-    return {
-      ok: false,
-      provider: 'fonnte',
-      status: 'failed',
-      error: err instanceof Error ? err.message : 'Gagal menghubungi server Fonnte.',
-    };
+    await waitMs(800);
   }
+
+  return {
+    ok: false,
+    provider: 'fonnte',
+    status: 'failed',
+    error: lastError,
+  };
 }
