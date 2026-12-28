@@ -101,8 +101,8 @@ export const whatsappService = {
           ? row.event_type
           : 'test') as WhatsappEventType,
         target_phone: String(row.target_phone),
-        provider: (row.provider === 'fonnte' || row.provider === 'meta_cloud'
-          ? row.provider
+        provider: (row.provider === 'fonnte'
+          ? 'fonnte'
           : 'simulation') as WhatsappProvider,
         status: (row.status === 'sent' || row.status === 'failed'
           ? row.status

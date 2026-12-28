@@ -1249,10 +1249,10 @@ export default function PengaturanPage() {
                 <MessageCircle size={19} color="var(--color-enamel-600)" />
                 <div>
                   <h2 style={{ fontSize: 15, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
-                    Notifikasi WhatsApp Otomatis Khusus Owner
+                    Notifikasi WhatsApp Otomatis Khusus Owner (Fonnte)
                   </h2>
                   <p style={{ fontSize: 12, color: 'var(--color-muted-foreground)' }}>
-                    Kirim laporan tutup shift &amp; alert pembatalan (Void) langsung ke WA Owner secara otomatis setelah Kasir online &amp; sinkron (100% offline-first).
+                    Kirim laporan tutup shift &amp; alert pembatalan (Void) langsung ke WA Owner lewat Fonnte setelah Kasir online &amp; sinkron (100% offline-first).
                   </p>
                 </div>
               </div>
@@ -1451,27 +1451,33 @@ export default function PengaturanPage() {
                       color: 'var(--color-enamel-900)',
                     }}
                   >
-                    <span>Cara Aktifkan Pengiriman WA Nyata (Fonnte / Meta)</span>
+                    <span>Panduan Integrasi Fonnte (Siap Testing dalam 3 Menit)</span>
                     {showWaEnvGuide ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                   </button>
 
                   {showWaEnvGuide && (
                     <div
                       style={{
-                        padding: '0 14px 12px 14px',
+                        padding: '10px 14px 12px 14px',
                         borderTop: '1px solid var(--color-border)',
                         fontSize: 12,
                         color: 'var(--color-muted-foreground)',
-                        lineHeight: 1.5,
+                        lineHeight: 1.55,
                         display: 'flex',
                         flexDirection: 'column',
                         gap: 8,
-                        paddingTop: 10,
                       }}
                     >
                       <div>
-                        Tanpa env key, sistem berjalan dalam <strong>Mode Simulasi (Rp 0)</strong>. Untuk pengiriman nyata ke nomor Owner (40-60 pesan/toko/bulan), cukup tambahkan salah satu di <strong>Vercel Environment Variables</strong>:
+                        Tanpa token, sistem berjalan dalam <strong>Mode Simulasi (Rp 0)</strong>. Untuk mengaktifkan pengiriman WA nyata khusus ke Owner lewat <strong>Fonnte</strong>:
                       </div>
+                      <ol style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <li>Daftar / login di <strong>fonnte.com</strong>, tambah Device, lalu scan QR WhatsApp.</li>
+                        <li>Salin <strong>Token</strong> dari menu Device Fonnte.</li>
+                        <li>
+                          Tambahkan variabel berikut di <code>apps/backoffice/.env.local</code> (lokal, lalu restart <code>next dev</code>) atau di <strong>Vercel → Backoffice → Environment Variables</strong> (produksi, lalu Redeploy):
+                        </li>
+                      </ol>
                       <div
                         style={{
                           padding: 10,
@@ -1483,14 +1489,10 @@ export default function PengaturanPage() {
                           color: 'var(--color-enamel-900)',
                         }}
                       >
-                        <div><strong>Opsi 1 — Fonnte (Cepat / Uji Coba):</strong></div>
                         <div>FONNTE_TOKEN=token_dari_fonnte</div>
-                        <div style={{ marginTop: 6 }}><strong>Opsi 2 — Meta Cloud API (Resmi, 0% banned):</strong></div>
-                        <div>META_WA_ACCESS_TOKEN=token_permanen_meta</div>
-                        <div>META_WA_PHONE_NUMBER_ID=id_nomor_bisnis</div>
                       </div>
                       <div>
-                        Agar Kasir produksi memanggil endpoint Backoffice setelah sync Outbox, set <code>VITE_BACKOFFICE_URL</code> di project Vercel Kasir ke domain Backoffice Anda.
+                        Opsional produksi: set <code>VITE_BACKOFFICE_URL</code> di project Vercel Kasir ke domain Backoffice agar sync tutup shift &amp; void dari Kasir langsung memicu WA Fonnte.
                       </div>
                     </div>
                   )}

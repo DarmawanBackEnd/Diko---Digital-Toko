@@ -1,12 +1,11 @@
-// Engine Notifikasi WhatsApp Otomatis Khusus Owner — Server-Side Diko Backoffice
-// Mendukung 3 provider via environment variables Vercel:
-// 1. simulation (default Rp 0 — mencatat log & pratinjau pesan tanpa kirim keluar)
-// 2. fonnte (FONNTE_TOKEN — tercepat untuk uji coba/skala awal 1-30 toko)
-// 3. meta_cloud (META_WA_ACCESS_TOKEN + META_WA_PHONE_NUMBER_ID — resmi Meta, 0% risiko banned)
+// Engine Notifikasi WhatsApp Otomatis Khusus Owner — Server-Side Diko Backoffice (Fonnte)
+// Mendukung 2 mode via environment variables:
+// 1. simulation (default Rp 0 — saat FONNTE_TOKEN belum diisi, pesan dicatat di log tanpa dikirim keluar)
+// 2. fonnte (FONNTE_TOKEN — pengiriman WA otomatis nyata ke nomor Owner)
 
 import { formatRupiah, type MutasiKasShift } from '@kasir-pintar/core';
 
-export type WhatsappProvider = 'simulation' | 'fonnte' | 'meta_cloud';
+export type WhatsappProvider = 'simulation' | 'fonnte';
 export type WhatsappEventType = 'test' | 'shift_close' | 'tx_void';
 export type WhatsappSendStatus = 'sent' | 'simulated' | 'failed';
 
@@ -64,68 +63,27 @@ export function normalizeIndonesianPhone(raw: string): string {
 }
 
 /**
- * Deteksi provider WhatsApp aktif dari environment variables server tanpa pernah mengekspos secret token.
+ * Deteksi status Fonnte dari environment variables server tanpa pernah mengekspos secret token.
  */
 export function getActiveWhatsappProviderInfo(): WhatsappProviderInfo {
   const explicit = (process.env.WA_PROVIDER || '').trim().toLowerCase();
   const fonnteToken = (process.env.FONNTE_TOKEN || '').trim();
-  const metaToken = (process.env.META_WA_ACCESS_TOKEN || '').trim();
-  const metaPhoneId = (process.env.META_WA_PHONE_NUMBER_ID || '').trim();
 
-  const hasMeta = Boolean(metaToken && metaPhoneId);
-  const hasFonnte = Boolean(fonnteToken);
-
-  if (explicit === 'meta_cloud' && hasMeta) {
-    return {
-      provider: 'meta_cloud',
-      label: 'Meta Cloud API (Resmi)',
-      isLive: true,
-      envHint: 'META_WA_ACCESS_TOKEN & META_WA_PHONE_NUMBER_ID aktif.',
-    };
-  }
-
-  if (explicit === 'fonnte' && hasFonnte) {
+  if (fonnteToken && explicit !== 'simulation') {
     return {
       provider: 'fonnte',
-      label: 'Fonnte Gateway',
+      label: 'Fonnte Aktif',
       isLive: true,
-      envHint: 'FONNTE_TOKEN aktif.',
-    };
-  }
-
-  if (explicit === 'simulation') {
-    return {
-      provider: 'simulation',
-      label: 'Mode Simulasi (Rp 0)',
-      isLive: false,
-      envHint: 'WA_PROVIDER=simulation — pesan dicatat di log tanpa dikirim keluar.',
-    };
-  }
-
-  if (hasMeta) {
-    return {
-      provider: 'meta_cloud',
-      label: 'Meta Cloud API (Resmi)',
-      isLive: true,
-      envHint: 'META_WA_ACCESS_TOKEN & META_WA_PHONE_NUMBER_ID aktif.',
-    };
-  }
-
-  if (hasFonnte) {
-    return {
-      provider: 'fonnte',
-      label: 'Fonnte Gateway',
-      isLive: true,
-      envHint: 'FONNTE_TOKEN aktif.',
+      envHint: 'Terhubung ke Fonnte via FONNTE_TOKEN.',
     };
   }
 
   return {
     provider: 'simulation',
-    label: 'Mode Simulasi (Rp 0)',
+    label: 'Mode Simulasi (Belum ada Token Fonnte)',
     isLive: false,
     envHint:
-      'Isi FONNTE_TOKEN atau META_WA_ACCESS_TOKEN + META_WA_PHONE_NUMBER_ID di environment Vercel untuk pengiriman nyata.',
+      'Tambahkan FONNTE_TOKEN di apps/backoffice/.env.local atau Environment Variables Vercel untuk kirim WA nyata via Fonnte.',
   };
 }
 
@@ -227,7 +185,7 @@ export function formatTxVoidOwnerMessage(
 }
 
 /**
- * Mengirim pesan WhatsApp ke nomor Owner menggunakan provider aktif.
+ * Mengirim pesan WhatsApp ke nomor Owner menggunakan Fonnte (atau Mode Simulasi jika token belum diisi).
  * Tidak pernah melempar exception; seluruh kegagalan dikembalikan terstruktur.
  */
 export async function sendWhatsappMessage(
@@ -240,112 +198,42 @@ export async function sendWhatsappMessage(
     return { ok: true, provider: 'simulation', status: 'simulated' };
   }
 
-  if (info.provider === 'fonnte') {
-    const token = (process.env.FONNTE_TOKEN || '').trim();
-    try {
-      const body = new URLSearchParams({
-        target: targetPhone,
-        message,
-        countryCode: '62',
-      });
-      const res = await fetch('https://api.fonnte.com/send', {
-        method: 'POST',
-        headers: {
-          Authorization: token,
-        },
-        body,
-      });
+  const token = (process.env.FONNTE_TOKEN || '').trim();
+  try {
+    const body = new URLSearchParams({
+      target: targetPhone,
+      message,
+      countryCode: '62',
+    });
+    const res = await fetch('https://api.fonnte.com/send', {
+      method: 'POST',
+      headers: {
+        Authorization: token,
+      },
+      body,
+    });
 
-      const data = (await res.json().catch(() => null)) as {
-        status?: boolean;
-        reason?: string;
-      } | null;
+    const data = (await res.json().catch(() => null)) as {
+      status?: boolean;
+      reason?: string;
+    } | null;
 
-      if (!res.ok || data?.status === false) {
-        return {
-          ok: false,
-          provider: 'fonnte',
-          status: 'failed',
-          error: data?.reason || `HTTP ${res.status} dari Fonnte`,
-        };
-      }
-
-      return { ok: true, provider: 'fonnte', status: 'sent' };
-    } catch (err) {
+    if (!res.ok || data?.status === false) {
       return {
         ok: false,
         provider: 'fonnte',
         status: 'failed',
-        error: err instanceof Error ? err.message : 'Gagal menghubungi server Fonnte.',
-      };
-    }
-  }
-
-  // Meta WhatsApp Cloud API resmi
-  const accessToken = (process.env.META_WA_ACCESS_TOKEN || '').trim();
-  const phoneNumberId = (process.env.META_WA_PHONE_NUMBER_ID || '').trim();
-  const templateName = (process.env.META_WA_TEMPLATE_NAME || '').trim();
-  const templateLang = (process.env.META_WA_TEMPLATE_LANG || 'id').trim();
-
-  try {
-    const payload = templateName
-      ? {
-          messaging_product: 'whatsapp',
-          to: targetPhone,
-          type: 'template',
-          template: {
-            name: templateName,
-            language: { code: templateLang },
-            components: [
-              {
-                type: 'body',
-                parameters: [{ type: 'text', text: message.replace(/\s+/g, ' ').slice(0, 950) }],
-              },
-            ],
-          },
-        }
-      : {
-          messaging_product: 'whatsapp',
-          to: targetPhone,
-          type: 'text',
-          text: {
-            preview_url: false,
-            body: message,
-          },
-        };
-
-    const res = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      }
-    );
-
-    const data = (await res.json().catch(() => null)) as {
-      error?: { message?: string };
-    } | null;
-
-    if (!res.ok || data?.error) {
-      return {
-        ok: false,
-        provider: 'meta_cloud',
-        status: 'failed',
-        error: data?.error?.message || `HTTP ${res.status} dari Meta Cloud API`,
+        error: data?.reason || `HTTP ${res.status} dari Fonnte`,
       };
     }
 
-    return { ok: true, provider: 'meta_cloud', status: 'sent' };
+    return { ok: true, provider: 'fonnte', status: 'sent' };
   } catch (err) {
     return {
       ok: false,
-      provider: 'meta_cloud',
+      provider: 'fonnte',
       status: 'failed',
-      error: err instanceof Error ? err.message : 'Gagal menghubungi Meta Cloud API.',
+      error: err instanceof Error ? err.message : 'Gagal menghubungi server Fonnte.',
     };
   }
 }
