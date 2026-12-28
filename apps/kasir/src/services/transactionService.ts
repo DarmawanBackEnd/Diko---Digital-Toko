@@ -173,6 +173,28 @@ const STORAGE_KEY_OFFLINE_MODE = 'diko_offline_mode_v1';
 
 const isBrowser = () => typeof window !== 'undefined';
 
+/**
+ * Trigger notifikasi WhatsApp otomatis ke Owner secara fire-and-forget.
+ * HANYA dipanggil dari background worker flushOutboxAsync() setelah data berhasil tersimpan di Supabase,
+ * sehingga tidak pernah memblokir layar kasir maupun mengganggu status Outbox (Rule 2.2).
+ */
+function notifyOwnerWhatsappBackground(body: Record<string, unknown>): void {
+  if (!isBrowser()) return;
+  const envUrl = (import.meta.env.VITE_BACKOFFICE_URL || '').trim().replace(/\/+$/, '');
+  const isLocal =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  const baseUrl = envUrl || (isLocal ? 'http://localhost:3000' : '');
+  if (!baseUrl) return;
+
+  void fetch(`${baseUrl}/api/notifications/whatsapp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).catch(() => {
+    // Sengaja diabaikan: kegagalan notifikasi WA tidak boleh membatalkan sync Outbox
+  });
+}
+
 function minutesAgoIso(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
 }
@@ -739,6 +761,23 @@ export const transactionService = {
 
           succeededIds.add(item.id);
           succeededTxIds.add(item.record_id);
+
+          if (isVoid) {
+            notifyOwnerWhatsappBackground({
+              merchantId,
+              eventType: 'tx_void',
+              refKey: `void:${txRow.id}`,
+              voidData: {
+                nomorStruk: txRow.nomor_struk,
+                total: txRow.total,
+                metodeBayar: txRow.metode_bayar,
+                kasirNama: txRow.kasir_nama,
+                voidOleh: txRow.void_oleh || 'Owner',
+                voidAlasan: txRow.void_alasan || 'Dibatalkan oleh Owner',
+                waktu: txRow.void_pada || now,
+              },
+            });
+          }
         } else if (item.tabel === 'shift') {
           const sh = JSON.parse(item.payload) as ClosedShiftRecord;
           const shiftRow = {
@@ -766,6 +805,28 @@ export const transactionService = {
 
           succeededIds.add(item.id);
           succeededShiftIds.add(item.record_id);
+
+          notifyOwnerWhatsappBackground({
+            merchantId,
+            eventType: 'shift_close',
+            refKey: `shift:${shiftRow.id}`,
+            shiftData: {
+              deviceKode: shiftRow.device_kode,
+              kasirNama: shiftRow.kasir_nama,
+              dibukaPada: shiftRow.dibuka_pada,
+              ditutupPada: shiftRow.ditutup_pada,
+              kasAwal: shiftRow.kas_awal,
+              totalTunai: shiftRow.total_tunai,
+              totalQris: shiftRow.total_qris,
+              totalKasMasuk: shiftRow.total_kas_masuk,
+              totalKasKeluar: shiftRow.total_kas_keluar,
+              totalEkspektasi: shiftRow.kas_ekspektasi,
+              kasAkhir: shiftRow.kas_akhir,
+              selisih: shiftRow.selisih,
+              jumlahTransaksi: shiftRow.total_transaksi,
+              mutasiKas: shiftRow.mutasi_kas,
+            },
+          });
         } else if (item.tabel === 'pergerakan_stok') {
           const moves = JSON.parse(item.payload) as Array<{
             id: string;

@@ -17,6 +17,11 @@ import {
   ShoppingBag,
   Sparkles,
   WifiOff,
+  MessageCircle,
+  Send,
+  Clock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
@@ -28,6 +33,8 @@ import {
 } from '@kasir-pintar/core';
 import { Sidebar } from '../../components/Sidebar';
 import { backofficeStaffService } from '../../services/staffService';
+import { whatsappService, type OwnerWaLogItem } from '../../services/whatsappService';
+import type { WhatsappProviderInfo } from '../../lib/whatsappOwner';
 
 const MAX_QRIS_BYTES = 250 * 1024;
 
@@ -83,6 +90,18 @@ export default function PengaturanPage() {
   const [isDetectingPayload, setIsDetectingPayload] = useState(false);
   const [toast, setToast] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  // WhatsApp Owner Auto-Notify states
+  const [waOwnerPhone, setWaOwnerPhone] = useState('');
+  const [waNotifyShift, setWaNotifyShift] = useState(false);
+  const [waNotifyVoid, setWaNotifyVoid] = useState(false);
+  const [waProviderInfo, setWaProviderInfo] = useState<WhatsappProviderInfo | null>(null);
+  const [waLogs, setWaLogs] = useState<OwnerWaLogItem[]>([]);
+  const [waSaving, setWaSaving] = useState(false);
+  const [waTesting, setWaTesting] = useState(false);
+  const [waPreviewMessage, setWaPreviewMessage] = useState('');
+  const [showWaEnvGuide, setShowWaEnvGuide] = useState(false);
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -298,10 +317,16 @@ export default function PengaturanPage() {
     setFooterStruk(m.footer_struk || 'Terima kasih telah berbelanja!');
     setQrisImageUrl(m.qris_image_url || '');
     setQrisPayload(m.qris_payload || '');
+    setWaOwnerPhone(m.wa_owner_phone || '');
+    setWaNotifyShift(Boolean(m.wa_notify_shift));
+    setWaNotifyVoid(Boolean(m.wa_notify_void));
   };
 
   useEffect(() => {
     loadProfile();
+    const initialMerchant = backofficeStaffService.getMerchant();
+    void whatsappService.getProviderStatusAsync().then(setWaProviderInfo);
+    void whatsappService.fetchLogsAsync(initialMerchant.id).then(setWaLogs);
     void backofficeStaffService.fetchFromSupabaseAsync({ includeQrisImage: true, force: true }).then((res) => {
       if (res.connected) {
         setNamaToko(res.merchant.nama_toko);
@@ -311,6 +336,10 @@ export default function PengaturanPage() {
         setFooterStruk(res.merchant.footer_struk || 'Terima kasih telah berbelanja!');
         setQrisImageUrl(res.merchant.qris_image_url || '');
         setQrisPayload(res.merchant.qris_payload || '');
+        setWaOwnerPhone(res.merchant.wa_owner_phone || '');
+        setWaNotifyShift(Boolean(res.merchant.wa_notify_shift));
+        setWaNotifyVoid(Boolean(res.merchant.wa_notify_void));
+        void whatsappService.fetchLogsAsync(res.merchant.id).then(setWaLogs);
       }
     });
   }, []);
@@ -486,6 +515,124 @@ export default function PengaturanPage() {
     }
   };
 
+  const handleSaveWaSettings = async () => {
+    setErrorMsg('');
+    setWaSaving(true);
+    const merchant = backofficeStaffService.getMerchant();
+    const res = await backofficeStaffService.updateMerchantProfileAsync({
+      nama_toko: namaToko || merchant.nama_toko,
+      jenis_usaha: jenisUsaha,
+      alamat,
+      telepon,
+      footer_struk: footerStruk,
+      wa_owner_phone: waOwnerPhone.trim() || null,
+      wa_notify_shift: waNotifyShift,
+      wa_notify_void: waNotifyVoid,
+    });
+    setWaSaving(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Gagal menyimpan pengaturan WhatsApp Owner.');
+      return;
+    }
+    showToast('Pengaturan Notifikasi WhatsApp Owner berhasil disimpan.');
+  };
+
+  const handleTestWaOwner = async (mode: 'test' | 'shift_preview') => {
+    setErrorMsg('');
+    setWaPreviewMessage('');
+    setWaTesting(true);
+    const merchant = backofficeStaffService.getMerchant();
+    const nowIso = new Date().toISOString();
+    const openedIso = new Date(Date.now() - 8 * 3_600_000).toISOString();
+    const overridePhone = waOwnerPhone.trim() || telepon.trim();
+
+    const res =
+      mode === 'test'
+        ? await whatsappService.sendOwnerNotificationAsync({
+            merchantId: merchant.id,
+            eventType: 'test',
+            namaToko: namaToko || merchant.nama_toko,
+            overridePhone,
+            isPreview: true,
+          })
+        : await whatsappService.sendOwnerNotificationAsync({
+            merchantId: merchant.id,
+            eventType: 'shift_close',
+            namaToko: namaToko || merchant.nama_toko,
+            overridePhone,
+            isPreview: true,
+            shiftData: {
+              deviceKode: merchant.kode_perangkat || 'D1',
+              kasirNama: 'Desia (Contoh)',
+              dibukaPada: openedIso,
+              ditutupPada: nowIso,
+              kasAwal: 150000,
+              totalTunai: 420000,
+              totalQris: 285000,
+              totalKasMasuk: 50000,
+              totalKasKeluar: 20000,
+              totalEkspektasi: 600000,
+              kasAkhir: 600000,
+              selisih: 0,
+              jumlahTransaksi: 19,
+              mutasiKas: [
+                {
+                  id: 'preview-1',
+                  tipe: 'keluar',
+                  nominal: 20000,
+                  keterangan: 'Beli es batu',
+                  waktu: nowIso,
+                  kasir_nama: 'Desia',
+                },
+                {
+                  id: 'preview-2',
+                  tipe: 'masuk',
+                  nominal: 50000,
+                  keterangan: 'Tambah uang pecahan',
+                  waktu: openedIso,
+                  kasir_nama: 'Desia',
+                },
+              ],
+            },
+          });
+
+    setWaTesting(false);
+    if (res.messagePreview) {
+      setWaPreviewMessage(res.messagePreview);
+    }
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Gagal mengirim notifikasi WhatsApp Owner.');
+    } else if (res.status === 'simulated') {
+      showToast(
+        `Simulasi berhasil dicatat untuk ${res.targetPhone} (Mode Simulasi — Rp 0).`
+      );
+    } else {
+      showToast(`Pesan WhatsApp terkirim ke ${res.targetPhone} via ${res.provider}.`);
+    }
+
+    const updatedLogs = await whatsappService.fetchLogsAsync(merchant.id);
+    setWaLogs(updatedLogs);
+  };
+
+  const formatLogEventLabel = (eventType: OwnerWaLogItem['event_type']): string => {
+    if (eventType === 'shift_close') return 'Tutup Shift';
+    if (eventType === 'tx_void') return 'Alert Void';
+    return 'Tes Kirim';
+  };
+
+  const formatLogTime = (iso: string): string => {
+    try {
+      return new Date(iso).toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
   return (
     <div className="bo-layout">
       <Sidebar />
@@ -493,7 +640,7 @@ export default function PengaturanPage() {
       <main className="bo-main">
         <header className="bo-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <h1 className="bo-header-title">Pengaturan Toko, Struk &amp; QRIS Statis</h1>
+            <h1 className="bo-header-title">Pengaturan Toko, Struk, QRIS &amp; WA Owner</h1>
           </div>
         </header>
 
@@ -1068,6 +1215,408 @@ export default function PengaturanPage() {
                       <Trash2 size={13} />
                       <span>Hapus Payload</span>
                     </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Kartu 3 (Lebar Penuh): Notifikasi WhatsApp Otomatis Khusus Owner */}
+          <div
+            style={{
+              marginTop: 20,
+              background: '#FFFFFF',
+              border: '1px solid var(--color-border)',
+              borderRadius: 12,
+              padding: 20,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 16,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+                paddingBottom: 12,
+                borderBottom: '1px solid var(--color-border)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <MessageCircle size={19} color="var(--color-enamel-600)" />
+                <div>
+                  <h2 style={{ fontSize: 15, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                    Notifikasi WhatsApp Otomatis Khusus Owner
+                  </h2>
+                  <p style={{ fontSize: 12, color: 'var(--color-muted-foreground)' }}>
+                    Kirim laporan tutup shift &amp; alert pembatalan (Void) langsung ke WA Owner secara otomatis setelah Kasir online &amp; sinkron (100% offline-first).
+                  </p>
+                </div>
+              </div>
+
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  background: waProviderInfo?.isLive
+                    ? 'var(--color-enamel-100)'
+                    : 'rgba(160, 106, 27, 0.12)',
+                  color: waProviderInfo?.isLive ? 'var(--color-enamel-900)' : '#A06A1B',
+                  border: `1px solid ${
+                    waProviderInfo?.isLive ? 'var(--color-enamel-400)' : 'rgba(160, 106, 27, 0.35)'
+                  }`,
+                }}
+              >
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: waProviderInfo?.isLive ? 'var(--color-enamel-600)' : '#A06A1B',
+                  }}
+                />
+                <span>{waProviderInfo?.label || 'Mode Simulasi (Rp 0)'}</span>
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+                gap: 20,
+                alignItems: 'start',
+              }}
+            >
+              {/* Kolom kiri: Nomor & Toggle */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div className="bo-form-group" style={{ marginBottom: 0 }}>
+                  <label className="bo-form-label" htmlFor="set-wa-owner-phone">
+                    No. WhatsApp Owner Penerima Laporan
+                  </label>
+                  <input
+                    id="set-wa-owner-phone"
+                    type="tel"
+                    className="bo-form-input"
+                    placeholder="Contoh: 0812-3456-7890"
+                    value={waOwnerPhone}
+                    onChange={(e) => setWaOwnerPhone(e.target.value)}
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  />
+                  <div style={{ fontSize: 11.5, color: 'var(--color-muted-foreground)', marginTop: 4 }}>
+                    Kosongkan untuk otomatis memakai No. Telepon Toko ({telepon || 'belum diisi'}). Format otomatis ke kode negara 62.
+                  </div>
+                </div>
+
+                {/* Toggle 1: Rekap Tutup Shift */}
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    background: 'var(--color-latar)',
+                    border: '1px solid var(--color-border)',
+                  }}
+                >
+                  <label className="bo-switch-label" style={{ cursor: 'pointer', alignItems: 'flex-start' }}>
+                    <div
+                      className={`bo-switch ${waNotifyShift ? 'active' : ''}`}
+                      onClick={() => setWaNotifyShift((v) => !v)}
+                      style={{ flexShrink: 0, marginTop: 2 }}
+                    >
+                      <div className="bo-switch-handle" />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                        Rekap Tutup Shift Otomatis
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--color-muted-foreground)', marginTop: 2 }}>
+                        Kirim omzet Tunai/QRIS, kas masuk/keluar laci (petty cash), kas fisik, dan selisih saat kasir menutup shift.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                {/* Toggle 2: Alert Void */}
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    background: 'var(--color-latar)',
+                    border: '1px solid var(--color-border)',
+                  }}
+                >
+                  <label className="bo-switch-label" style={{ cursor: 'pointer', alignItems: 'flex-start' }}>
+                    <div
+                      className={`bo-switch ${waNotifyVoid ? 'active' : ''}`}
+                      onClick={() => setWaNotifyVoid((v) => !v)}
+                      style={{ flexShrink: 0, marginTop: 2 }}
+                    >
+                      <div className="bo-switch-handle" />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                        Alert Pembatalan (Void) Transaksi
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--color-muted-foreground)', marginTop: 2 }}>
+                        Kirim peringatan segera ke WA Owner saat ada transaksi dibatalkan beserta nominal, pelaku, dan alasan.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    disabled={waSaving}
+                    onClick={() => void handleSaveWaSettings()}
+                    className="bo-btn bo-btn-primary"
+                    style={{ height: 42, gap: 6, flex: 1, minWidth: 180, justifyContent: 'center' }}
+                  >
+                    <Save size={15} />
+                    <span>{waSaving ? 'Menyimpan...' : 'Simpan Pengaturan WA'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={waTesting}
+                    onClick={() => void handleTestWaOwner('test')}
+                    className="bo-btn bo-btn-secondary"
+                    style={{ height: 42, gap: 6, padding: '0 14px' }}
+                  >
+                    <Send size={14} />
+                    <span>{waTesting ? 'Mengirim...' : 'Tes Kirim WA'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={waTesting}
+                    onClick={() => void handleTestWaOwner('shift_preview')}
+                    className="bo-btn bo-btn-secondary"
+                    style={{ height: 42, gap: 6, padding: '0 14px' }}
+                  >
+                    <Clock size={14} />
+                    <span>Simulasi Rekap Shift</span>
+                  </button>
+                </div>
+
+                {waPreviewMessage && (
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 12,
+                      borderRadius: 10,
+                      background: '#FFFDF8',
+                      border: '1px dashed var(--color-enamel-400)',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 11.5,
+                      lineHeight: 1.45,
+                      color: 'var(--color-enamel-900)',
+                      whiteSpace: 'pre-wrap',
+                    }}
+                  >
+                    {waPreviewMessage}
+                  </pre>
+                )}
+              </div>
+
+              {/* Kolom kanan: Panduan Env + Riwayat Pengiriman */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div
+                  style={{
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 10,
+                    background: 'var(--color-latar)',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowWaEnvGuide((v) => !v)}
+                    style={{
+                      width: '100%',
+                      padding: '10px 14px',
+                      border: 'none',
+                      background: 'transparent',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      cursor: 'pointer',
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      color: 'var(--color-enamel-900)',
+                    }}
+                  >
+                    <span>Cara Aktifkan Pengiriman WA Nyata (Fonnte / Meta)</span>
+                    {showWaEnvGuide ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  </button>
+
+                  {showWaEnvGuide && (
+                    <div
+                      style={{
+                        padding: '0 14px 12px 14px',
+                        borderTop: '1px solid var(--color-border)',
+                        fontSize: 12,
+                        color: 'var(--color-muted-foreground)',
+                        lineHeight: 1.5,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        paddingTop: 10,
+                      }}
+                    >
+                      <div>
+                        Tanpa env key, sistem berjalan dalam <strong>Mode Simulasi (Rp 0)</strong>. Untuk pengiriman nyata ke nomor Owner (40-60 pesan/toko/bulan), cukup tambahkan salah satu di <strong>Vercel Environment Variables</strong>:
+                      </div>
+                      <div
+                        style={{
+                          padding: 10,
+                          borderRadius: 8,
+                          background: '#FFFFFF',
+                          border: '1px solid var(--color-border)',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 11,
+                          color: 'var(--color-enamel-900)',
+                        }}
+                      >
+                        <div><strong>Opsi 1 — Fonnte (Cepat / Uji Coba):</strong></div>
+                        <div>FONNTE_TOKEN=token_dari_fonnte</div>
+                        <div style={{ marginTop: 6 }}><strong>Opsi 2 — Meta Cloud API (Resmi, 0% banned):</strong></div>
+                        <div>META_WA_ACCESS_TOKEN=token_permanen_meta</div>
+                        <div>META_WA_PHONE_NUMBER_ID=id_nomor_bisnis</div>
+                      </div>
+                      <div>
+                        Agar Kasir produksi memanggil endpoint Backoffice setelah sync Outbox, set <code>VITE_BACKOFFICE_URL</code> di project Vercel Kasir ke domain Backoffice Anda.
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Riwayat Pengiriman WA Owner */}
+                <div>
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      color: 'var(--color-enamel-900)',
+                      marginBottom: 8,
+                    }}
+                  >
+                    Riwayat Pengiriman WA Owner (Terbaru)
+                  </div>
+
+                  {waLogs.length === 0 ? (
+                    <div
+                      style={{
+                        padding: 16,
+                        borderRadius: 10,
+                        border: '1px dashed var(--color-border)',
+                        textAlign: 'center',
+                        fontSize: 12,
+                        color: 'var(--color-muted-foreground)',
+                      }}
+                    >
+                      Belum ada riwayat notifikasi. Klik <strong>Tes Kirim WA</strong> atau <strong>Simulasi Rekap Shift</strong> untuk mencoba.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {waLogs.slice(0, 6).map((log) => {
+                        const isExpanded = expandedLogId === log.id;
+                        const statusColor =
+                          log.status === 'failed'
+                            ? '#B8504B'
+                            : log.status === 'simulated'
+                            ? '#A06A1B'
+                            : 'var(--color-enamel-600)';
+                        const statusLabel =
+                          log.status === 'failed'
+                            ? 'Gagal'
+                            : log.status === 'simulated'
+                            ? 'Simulasi'
+                            : 'Terkirim';
+                        return (
+                          <div
+                            key={log.id}
+                            style={{
+                              border: '1px solid var(--color-border)',
+                              borderRadius: 8,
+                              background: 'var(--color-latar)',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setExpandedLogId(isExpanded ? null : log.id)}
+                              style={{
+                                width: '100%',
+                                padding: '8px 10px',
+                                border: 'none',
+                                background: 'transparent',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                                  {formatLogEventLabel(log.event_type)}{' '}
+                                  <span style={{ fontWeight: 500, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--color-muted-foreground)' }}>
+                                    • {log.target_phone}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: 10.5, color: 'var(--color-muted-foreground)' }}>
+                                  {formatLogTime(log.created_at)} • {log.provider}
+                                </div>
+                              </div>
+                              <span
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  color: statusColor,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {statusLabel}
+                              </span>
+                            </button>
+                            {isExpanded && (
+                              <div
+                                style={{
+                                  padding: '8px 10px',
+                                  borderTop: '1px solid var(--color-border)',
+                                  background: '#FFFFFF',
+                                }}
+                              >
+                                {log.error_message && (
+                                  <div style={{ fontSize: 11, color: '#B8504B', marginBottom: 6, fontWeight: 600 }}>
+                                    Error: {log.error_message}
+                                  </div>
+                                )}
+                                <pre
+                                  style={{
+                                    margin: 0,
+                                    fontFamily: 'var(--font-mono)',
+                                    fontSize: 10.5,
+                                    lineHeight: 1.4,
+                                    whiteSpace: 'pre-wrap',
+                                    color: 'var(--color-enamel-900)',
+                                  }}
+                                >
+                                  {log.message_preview}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
               </div>

@@ -26,6 +26,9 @@ export interface MerchantProfile {
   footer_struk?: string;
   qris_image_url?: string;
   qris_payload?: string;
+  wa_owner_phone?: string;
+  wa_notify_shift?: boolean;
+  wa_notify_void?: boolean;
   email_owner: string;
   kode_perangkat: string;
   nama_perangkat: string;
@@ -405,6 +408,9 @@ export const backofficeStaffService = {
       footer_struk: string | null;
       qris_image_url?: string | null;
       qris_payload: string | null;
+      wa_owner_phone: string | null;
+      wa_notify_shift: boolean | null;
+      wa_notify_void: boolean | null;
       email_owner: string | null;
       kode_pairing: string | null;
       created_at: string | null;
@@ -416,14 +422,14 @@ export const backofficeStaffService = {
           ? supabase
               .from('merchant')
               .select(
-                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, email_owner, kode_pairing, created_at'
+                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, wa_owner_phone, wa_notify_shift, wa_notify_void, email_owner, kode_pairing, created_at'
               )
               .eq('id', merchantId)
               .maybeSingle()
           : supabase
               .from('merchant')
               .select(
-                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_payload, email_owner, kode_pairing, created_at'
+                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_payload, wa_owner_phone, wa_notify_shift, wa_notify_void, email_owner, kode_pairing, created_at'
               )
               .eq('id', merchantId)
               .maybeSingle();
@@ -454,6 +460,9 @@ export const backofficeStaffService = {
                 ? mRow.qris_image_url ?? undefined
                 : currentMerchant.qris_image_url,
             qris_payload: mRow.qris_payload ?? undefined,
+            wa_owner_phone: mRow.wa_owner_phone ?? undefined,
+            wa_notify_shift: Boolean(mRow.wa_notify_shift),
+            wa_notify_void: Boolean(mRow.wa_notify_void),
             email_owner: mRow.email_owner || currentMerchant.email_owner,
             kode_pairing: mRow.kode_pairing || currentMerchant.kode_pairing,
             terdaftar_pada: mRow.created_at || currentMerchant.terdaftar_pada,
@@ -496,6 +505,9 @@ export const backofficeStaffService = {
     footer_struk?: string;
     qris_image_url?: string | null;
     qris_payload?: string | null;
+    wa_owner_phone?: string | null;
+    wa_notify_shift?: boolean;
+    wa_notify_void?: boolean;
   }): Promise<{ ok: boolean; merchant: MerchantProfile; error?: string }> {
     const current = this.getMerchant();
     const namaToko = patch.nama_toko.trim();
@@ -513,6 +525,21 @@ export const backofficeStaffService = {
         ? current.qris_payload
         : patch.qris_payload?.trim() || undefined;
 
+    const nextWaOwnerPhone =
+      patch.wa_owner_phone === undefined
+        ? current.wa_owner_phone
+        : patch.wa_owner_phone?.trim() || undefined;
+
+    const nextWaNotifyShift =
+      patch.wa_notify_shift === undefined
+        ? Boolean(current.wa_notify_shift)
+        : Boolean(patch.wa_notify_shift);
+
+    const nextWaNotifyVoid =
+      patch.wa_notify_void === undefined
+        ? Boolean(current.wa_notify_void)
+        : Boolean(patch.wa_notify_void);
+
     const updated: MerchantProfile = {
       ...current,
       nama_toko: namaToko,
@@ -522,6 +549,9 @@ export const backofficeStaffService = {
       footer_struk: patch.footer_struk?.trim() || undefined,
       qris_image_url: nextQris,
       qris_payload: nextQrisPayload,
+      wa_owner_phone: nextWaOwnerPhone,
+      wa_notify_shift: nextWaNotifyShift,
+      wa_notify_void: nextWaNotifyVoid,
     };
 
     this.saveMerchant(updated);
@@ -530,17 +560,27 @@ export const backofficeStaffService = {
     const supabase = getSupabaseClient();
     const merchantId = UUID_REGEX.test(updated.id) ? updated.id : DEFAULT_MERCHANT_UUID;
     if (supabase) {
+      const updatePayload: Record<string, string | boolean | null> = {
+        nama: updated.nama_toko,
+        jenis_usaha: updated.jenis_usaha,
+        alamat: updated.alamat || null,
+        telepon: updated.telepon || null,
+        footer_struk: updated.footer_struk || null,
+        qris_image_url: updated.qris_image_url || null,
+        qris_payload: updated.qris_payload || null,
+      };
+      if (patch.wa_owner_phone !== undefined) {
+        updatePayload.wa_owner_phone = nextWaOwnerPhone || null;
+      }
+      if (patch.wa_notify_shift !== undefined) {
+        updatePayload.wa_notify_shift = nextWaNotifyShift;
+      }
+      if (patch.wa_notify_void !== undefined) {
+        updatePayload.wa_notify_void = nextWaNotifyVoid;
+      }
       const { error } = await supabase
         .from('merchant')
-        .update({
-          nama: updated.nama_toko,
-          jenis_usaha: updated.jenis_usaha,
-          alamat: updated.alamat || null,
-          telepon: updated.telepon || null,
-          footer_struk: updated.footer_struk || null,
-          qris_image_url: updated.qris_image_url || null,
-          qris_payload: updated.qris_payload || null,
-        })
+        .update(updatePayload)
         .eq('id', merchantId);
 
       if (error) {
