@@ -5,18 +5,20 @@
 import {
   buildReceipt,
   buildKitchenTicket,
+  buildShiftSummaryReceipt,
   buildOpenDrawerCommand,
   concatBytes,
   generateId,
   formatRupiah,
   type DataStruk,
+  type DataStrukShift,
 } from '@kasir-pintar/core';
 import type { ReceiptData } from '../components/ReceiptModal';
 import { kasirStaffService } from './staffService';
 
 export type PrinterMode = 'virtual_bt' | 'browser_pdf';
 export type SimulatedPrinterState = 'ready' | 'paper_out' | 'disconnected';
-export type PrintJobType = 'customer' | 'kitchen' | 'both' | 'test' | 'drawer';
+export type PrintJobType = 'customer' | 'kitchen' | 'both' | 'test' | 'drawer' | 'shift';
 
 export interface VirtualPrinterDevice {
   id: string;
@@ -505,6 +507,153 @@ export function printHtml58mm(
   }
 }
 
+function printHtmlShift58mm(data: DataStrukShift): { ok: boolean; error?: string } {
+  if (typeof document === 'undefined') {
+    return { ok: false, error: 'Lingkungan browser tidak mendukung pencetakan PDF.' };
+  }
+
+  const selisihText =
+    data.selisih === 0
+      ? 'Pas (Rp 0)'
+      : data.selisih > 0
+      ? `+Rp ${formatRupiah(data.selisih)}`
+      : `-Rp ${formatRupiah(Math.abs(data.selisih))}`;
+
+  const mutasiRowsHtml =
+    data.mutasi_kas && data.mutasi_kas.length > 0
+      ? `<div class="sep"></div>
+         <div class="bold" style="margin-bottom:3px;">Rincian Mutasi Kas:</div>
+         ${data.mutasi_kas
+           .map((m) => {
+             const sign = m.tipe === 'masuk' ? '+' : '-';
+             return `<div class="row"><span>${sign} ${escapeHtml(
+               m.keterangan
+             )}</span><span>${escapeHtml(formatRupiah(m.nominal))}</span></div>`;
+           })
+           .join('')}`
+      : '';
+
+  const html = `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <title>Rekap Shift ${escapeHtml(data.device_kode)}</title>
+  <style>
+    @page { size: 58mm auto; margin: 0; }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 58mm;
+      background: #ffffff;
+      color: #000000;
+      font-family: "Courier New", Courier, monospace;
+      font-size: 10.5px;
+      line-height: 1.35;
+    }
+    .ticket { padding: 3mm 2.5mm 6mm 2.5mm; width: 58mm; }
+    .center { text-align: center; }
+    .brand { font-size: 13px; font-weight: 700; }
+    .muted { font-size: 9.5px; color: #333333; }
+    .bold { font-weight: 700; }
+    .total { font-size: 12px; margin-top: 2px; }
+    .sep { border-top: 1px dashed #000000; margin: 5px 0; }
+    .sep-solid { border-top: 1.5px solid #000000; margin: 5px 0; }
+    .row { display: flex; justify-content: space-between; gap: 6px; }
+  </style>
+</head>
+<body>
+  <section class="ticket">
+    <div class="center brand">${escapeHtml(data.nama_merchant.toUpperCase())}</div>
+    <div class="center muted">${escapeHtml(data.alamat_merchant)}</div>
+    <div class="center bold" style="margin-top:4px;">LAPORAN TUTUP SHIFT</div>
+    <div class="sep-solid"></div>
+    <div class="row"><span>Device</span><span>${escapeHtml(data.device_kode)}</span></div>
+    <div class="row"><span>Kasir</span><span>${escapeHtml(data.nama_kasir)}</span></div>
+    <div class="row"><span>Buka</span><span>${escapeHtml(data.dibuka_pada)}</span></div>
+    <div class="row"><span>Tutup</span><span>${escapeHtml(data.ditutup_pada)}</span></div>
+    <div class="sep"></div>
+    <div class="row"><span>Kas Awal</span><span>${escapeHtml(formatRupiah(data.kas_awal))}</span></div>
+    <div class="row"><span>Tunai</span><span>+${escapeHtml(formatRupiah(data.total_tunai))}</span></div>
+    <div class="row"><span>QRIS</span><span>${escapeHtml(formatRupiah(data.total_qris))}</span></div>
+    ${
+      data.total_kas_masuk > 0
+        ? `<div class="row"><span>Kas Masuk Laci</span><span>+${escapeHtml(
+            formatRupiah(data.total_kas_masuk)
+          )}</span></div>`
+        : ''
+    }
+    ${
+      data.total_kas_keluar > 0
+        ? `<div class="row"><span>Kas Keluar Laci</span><span>-${escapeHtml(
+            formatRupiah(data.total_kas_keluar)
+          )}</span></div>`
+        : ''
+    }
+    ${mutasiRowsHtml}
+    <div class="sep"></div>
+    <div class="row"><span>Ekspektasi Kas</span><span>${escapeHtml(
+      formatRupiah(data.total_ekspektasi)
+    )}</span></div>
+    <div class="row bold total"><span>KAS FISIK</span><span>${escapeHtml(
+      formatRupiah(data.kas_akhir)
+    )}</span></div>
+    <div class="row bold"><span>Selisih Kas</span><span>${escapeHtml(selisihText)}</span></div>
+    <div class="sep"></div>
+    <div class="row"><span>Total Omzet</span><span>${escapeHtml(
+      formatRupiah(data.total_tunai + data.total_qris)
+    )}</span></div>
+    <div class="row"><span>Jumlah Trx</span><span>${data.jumlah_transaksi} trx</span></div>
+    <div class="sep-solid"></div>
+    <div class="center muted" style="margin-top:6px;">Dicetak oleh Diko POS</div>
+  </section>
+</body>
+</html>`;
+
+  try {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    document.body.appendChild(iframe);
+
+    const win = iframe.contentWindow;
+    const doc = iframe.contentDocument || win?.document;
+    if (!win || !doc) {
+      document.body.removeChild(iframe);
+      return { ok: false, error: 'Gagal membuka frame cetak browser.' };
+    }
+
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    setTimeout(() => {
+      try {
+        win.focus();
+        win.print();
+      } catch {
+        // biarkan cleanup berjalan
+      }
+      setTimeout(() => {
+        if (iframe.parentNode) {
+          iframe.parentNode.removeChild(iframe);
+        }
+      }, 2000);
+    }, 150);
+
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Gagal membuka dialog cetak PDF.';
+    return { ok: false, error: msg };
+  }
+}
+
 export const printerService = {
   getConfig(): PrinterConfig {
     try {
@@ -640,6 +789,54 @@ export const printerService = {
       waktu: formatNowTime(),
       tipe: jobTypeOverride ?? type,
       nomorStruk: receipt.nomorStruk,
+      mode: effectiveMode,
+      printerName,
+      status: ok ? 'berhasil' : 'gagal',
+      pesanError: errorMsg,
+      byteLength: bytes.byteLength,
+      renderedPreview: decodeEscPosToText(bytes),
+      hexPreview: bytesToHexPreview(bytes),
+      rawBase64: bytesToBase64(bytes),
+    };
+
+    this.appendJob(job);
+    return { ok, error: errorMsg, job };
+  },
+
+  /** Mencetak struk rekap tutup shift (Z-Report 58mm) melalui ESC/POS atau Browser/PDF 58mm. */
+  printShiftReport(data: DataStrukShift, overrideMode?: PrinterMode): PrintResult {
+    const config = this.getConfig();
+    const effectiveMode: PrinterMode = overrideMode ?? config.mode;
+    const bytes = buildShiftSummaryReceipt(data);
+    const printerName =
+      effectiveMode === 'browser_pdf'
+        ? 'Browser / PDF 58mm'
+        : config.connectedDevice?.name || 'Tidak Ada Printer';
+
+    let ok = true;
+    let errorMsg: string | undefined;
+
+    if (effectiveMode === 'browser_pdf') {
+      const pdfRes = printHtmlShift58mm(data);
+      ok = pdfRes.ok;
+      errorMsg = pdfRes.error;
+    } else {
+      if (!config.connectedDevice || config.simulatedState === 'disconnected') {
+        ok = false;
+        errorMsg =
+          'Printer Bluetooth terputus / tidak terhubung. Data shift tetap tersimpan aman — gunakan PDF 58mm atau Kirim WA Owner.';
+      } else if (config.simulatedState === 'paper_out') {
+        ok = false;
+        errorMsg =
+          'Kertas thermal 58mm habis! Ganti gulungan kertas lalu cetak ulang, atau gunakan PDF 58mm / WhatsApp.';
+      }
+    }
+
+    const job: PrintJobLog = {
+      id: generateId(),
+      waktu: formatNowTime(),
+      tipe: 'shift',
+      nomorStruk: `SHIFT-${data.device_kode}`,
       mode: effectiveMode,
       printerName,
       status: ok ? 'berhasil' : 'gagal',

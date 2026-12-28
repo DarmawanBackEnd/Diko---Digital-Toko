@@ -41,6 +41,8 @@ function getJobTypeLabel(tipe: PrintJobLog['tipe']): string {
       return 'Tes Cetak';
     case 'drawer':
       return 'Buka Laci';
+    case 'shift':
+      return 'Tutup Shift';
   }
 }
 

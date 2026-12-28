@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { formatRupiahFull } from '@kasir-pintar/core';
 import { Sidebar } from '../components/Sidebar';
-import { catalogService } from '../services/catalogService';
+import { catalogService, type ProductWithDetails } from '../services/catalogService';
 import { warehouseService } from '../services/warehouseService';
 import { backofficeStaffService } from '../services/staffService';
 import { authService } from '../services/authService';
@@ -32,6 +32,7 @@ import {
 
 export default function DashboardPage() {
   const [transactions, setTransactions] = useState<BackofficeTransaction[]>([]);
+  const [products, setProducts] = useState<ProductWithDetails[]>([]);
   const [activeProductCount, setActiveProductCount] = useState<number>(0);
   const [lowStockCount, setLowStockCount] = useState<number>(0);
   const [pairingCode, setPairingCode] = useState<string>('DKO-8492');
@@ -43,7 +44,9 @@ export default function DashboardPage() {
 
   const loadDashboard = () => {
     setTransactions(backofficeTransactionService.getTransactions());
-    setActiveProductCount(catalogService.getProducts().length);
+    const localProds = catalogService.getProducts();
+    setProducts(localProds);
+    setActiveProductCount(localProds.length);
     const stockSummary = warehouseService.getStokRingkasan();
     setLowStockCount(stockSummary.filter((s) => s.status !== 'aman').length);
     const merchant = backofficeStaffService.getMerchant();
@@ -60,6 +63,7 @@ export default function DashboardPage() {
       warehouseService.fetchStockMovementsFromSupabaseAsync(force),
     ]);
     setTransactions(txRes.transactions);
+    setProducts(catRes.products);
     setActiveProductCount(catRes.products.length);
     setPairingCode(staffRes.merchant.kode_pairing);
     setStaffCount(staffRes.staff.filter((s) => s.aktif).length);
@@ -100,8 +104,36 @@ export default function DashboardPage() {
     const avg = valid.length > 0 ? Math.round(omzet / valid.length) : 0;
     const tunaiPct = omzet > 0 ? Math.round((tunai / omzet) * 100) : 0;
     const qrisPct = omzet > 0 ? 100 - tunaiPct : 0;
-    return { count: valid.length, omzet, tunai, qris, avg, tunaiPct, qrisPct };
-  }, [transactions]);
+
+    const costMap = new Map(
+      products.map((p) => [p.id, Math.max(0, Math.round(Number(p.harga_modal) || 0))])
+    );
+    let totalModal = 0;
+    let omzetTracked = 0;
+    let trackedQty = 0;
+    let totalQty = 0;
+    for (const tx of valid) {
+      for (const item of tx.items) {
+        const unitModal = costMap.get(item.produk_id) || 0;
+        const itemNet = Math.max(0, item.harga_satuan * item.qty - (item.diskon || 0) * item.qty);
+        totalQty += item.qty;
+        if (unitModal > 0) {
+          trackedQty += item.qty;
+          totalModal += unitModal * item.qty;
+          omzetTracked += itemNet;
+        }
+      }
+    }
+    let estimasiLaba: number | null = null;
+    let marginPct: number | null = null;
+    if (trackedQty > 0) {
+      const baseOmzet = trackedQty === totalQty ? omzet : omzetTracked;
+      estimasiLaba = baseOmzet - totalModal;
+      marginPct = baseOmzet > 0 ? Math.round((estimasiLaba / baseOmzet) * 100) : 0;
+    }
+
+    return { count: valid.length, omzet, tunai, qris, avg, tunaiPct, qrisPct, estimasiLaba, marginPct };
+  }, [transactions, products]);
 
   const handlePullSyncDemo = () => {
     const incoming = backofficeTransactionService.simulateIncomingSync();
@@ -360,6 +392,18 @@ export default function DashboardPage() {
               <div className="bo-stat-change bo-stat-change--up">
                 Tunai {stats.tunaiPct}% • QRIS {stats.qrisPct}%
               </div>
+              {stats.estimasiLaba !== null && (
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    marginTop: 4,
+                    color: stats.estimasiLaba >= 0 ? 'var(--color-enamel-600)' : '#B8504B',
+                  }}
+                >
+                  Est. Laba Kotor: {formatRupiahFull(stats.estimasiLaba)} ({stats.marginPct}%)
+                </div>
+              )}
             </div>
 
             <div className="bo-stat-card">

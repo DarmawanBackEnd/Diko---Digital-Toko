@@ -6,6 +6,7 @@ import {
   type ItemKeranjang,
   type MetodeBayar,
   type StatusTransaksi,
+  type MutasiKasShift,
 } from '@kasir-pintar/core';
 import { getSupabaseClient, DEFAULT_MERCHANT_UUID, isSupabaseConfigured } from './supabaseClient';
 
@@ -57,6 +58,9 @@ export interface BackofficeShiftRecord {
   kas_awal: number;
   total_tunai: number;
   total_qris: number;
+  total_kas_masuk?: number;
+  total_kas_keluar?: number;
+  mutasi_kas?: MutasiKasShift[];
   total_ekspektasi: number;
   kas_akhir: number;
   selisih: number;
@@ -479,7 +483,7 @@ export const backofficeTransactionService = {
         const { data, error } = await supabase
           .from('shift')
           .select(
-            'id, kasir_nama, device_kode, dibuka_pada, ditutup_pada, kas_awal, total_tunai, total_qris, total_transaksi, kas_ekspektasi, kas_akhir, selisih'
+            'id, kasir_nama, device_kode, dibuka_pada, ditutup_pada, kas_awal, total_tunai, total_qris, total_kas_masuk, total_kas_keluar, mutasi_kas, total_transaksi, kas_ekspektasi, kas_akhir, selisih'
           )
           .eq('merchant_id', merchantId)
           .order('dibuka_pada', { ascending: false })
@@ -487,20 +491,35 @@ export const backofficeTransactionService = {
 
         if (error || !data) return localShifts;
 
-        const cloudShifts: BackofficeShiftRecord[] = data.map((row) => ({
-          id: String(row.id),
-          kasir_nama: String(row.kasir_nama),
-          device_kode: String(row.device_kode || 'D1'),
-          dibuka_pada: String(row.dibuka_pada),
-          ditutup_pada: String(row.ditutup_pada || row.dibuka_pada),
-          kas_awal: Number(row.kas_awal || 0),
-          total_tunai: Number(row.total_tunai || 0),
-          total_qris: Number(row.total_qris || 0),
-          total_ekspektasi: Number(row.kas_ekspektasi || 0),
-          kas_akhir: Number(row.kas_akhir || 0),
-          selisih: Number(row.selisih || 0),
-          jumlah_transaksi: Number(row.total_transaksi || 0),
-        }));
+        const cloudShifts: BackofficeShiftRecord[] = data.map((row) => {
+          const rawMutasi = row.mutasi_kas;
+          const mutasiKas: MutasiKasShift[] = Array.isArray(rawMutasi)
+            ? rawMutasi.filter(
+                (m): m is MutasiKasShift =>
+                  Boolean(m) &&
+                  typeof m === 'object' &&
+                  typeof (m as Record<string, unknown>).nominal === 'number'
+              )
+            : [];
+
+          return {
+            id: String(row.id),
+            kasir_nama: String(row.kasir_nama),
+            device_kode: String(row.device_kode || 'D1'),
+            dibuka_pada: String(row.dibuka_pada),
+            ditutup_pada: String(row.ditutup_pada || row.dibuka_pada),
+            kas_awal: Number(row.kas_awal || 0),
+            total_tunai: Number(row.total_tunai || 0),
+            total_qris: Number(row.total_qris || 0),
+            total_kas_masuk: Number(row.total_kas_masuk || 0),
+            total_kas_keluar: Number(row.total_kas_keluar || 0),
+            mutasi_kas: mutasiKas,
+            total_ekspektasi: Number(row.kas_ekspektasi || 0),
+            kas_akhir: Number(row.kas_akhir || 0),
+            selisih: Number(row.selisih || 0),
+            jumlah_transaksi: Number(row.total_transaksi || 0),
+          };
+        });
 
         const merged = isDemoMerchant()
           ? (() => {

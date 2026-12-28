@@ -48,6 +48,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Espresso',
     sku: 'KOP-ESP-01',
     harga: 15000,
+    harga_modal: 6000,
     lacak_stok: true,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -63,6 +64,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Americano',
     sku: 'KOP-AME-02',
     harga: 18000,
+    harga_modal: 7000,
     lacak_stok: true,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -78,6 +80,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Kopi Susu Diko',
     sku: 'KOP-KSD-03',
     harga: 22000,
+    harga_modal: 9500,
     lacak_stok: true,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -93,6 +96,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Cappuccino',
     sku: 'KOP-CAP-04',
     harga: 25000,
+    harga_modal: 11000,
     lacak_stok: true,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -108,6 +112,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Matcha Latte',
     sku: 'NON-MAT-05',
     harga: 27000,
+    harga_modal: 12500,
     lacak_stok: true,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -123,6 +128,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Coklat Belgia',
     sku: 'NON-COK-06',
     harga: 24000,
+    harga_modal: 11000,
     lacak_stok: true,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -135,6 +141,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Nasi Goreng Diko Spesial',
     sku: 'MAK-NGS-07',
     harga: 28000,
+    harga_modal: 13000,
     lacak_stok: false,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -147,6 +154,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Roti Bakar Coklat Keju',
     sku: 'MAK-ROB-08',
     harga: 18000,
+    harga_modal: 8000,
     lacak_stok: false,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -159,6 +167,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Kentang Goreng Krispi',
     sku: 'SNK-KTG-09',
     harga: 18000,
+    harga_modal: 8500,
     lacak_stok: true,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -171,6 +180,7 @@ const INITIAL_PRODUCTS: Array<Produk & { variants: Varian[] }> = [
     nama: 'Croissant Butter',
     sku: 'SNK-CRS-10',
     harga: 19000,
+    harga_modal: 9000,
     lacak_stok: true,
     updated_at: new Date().toISOString(),
     deleted_at: null,
@@ -318,6 +328,7 @@ export const catalogService = {
     kategori_id: string | null;
     sku: string | null;
     harga: number;
+    harga_modal?: number;
     lacak_stok: boolean;
     variants: Array<{ id?: string; nama: string; selisih_harga: number }>;
   }): ProductWithDetails {
@@ -327,6 +338,7 @@ export const catalogService = {
     const productId = data.id || generateId();
     const existingProduct = data.id ? products.find((p) => p.id === data.id) : undefined;
     const previousVariantIds = (existingProduct?.variants || []).map((v) => v.id);
+    const hargaModal = Math.max(0, Math.round(Number(data.harga_modal) || 0));
 
     const formattedVariants: Varian[] = data.variants.map((v) => ({
       id: v.id && UUID_REGEX.test(v.id) ? v.id : v.id || generateId(),
@@ -349,6 +361,7 @@ export const catalogService = {
         kategori_id: data.kategori_id,
         sku: data.sku,
         harga: Math.round(Number(data.harga)),
+        harga_modal: hargaModal,
         lacak_stok: data.lacak_stok,
         updated_at: now,
         variants: formattedVariants,
@@ -363,6 +376,7 @@ export const catalogService = {
         kategori_id: data.kategori_id,
         sku: data.sku,
         harga: Math.round(Number(data.harga)),
+        harga_modal: hargaModal,
         lacak_stok: data.lacak_stok,
         updated_at: now,
         deleted_at: null,
@@ -393,6 +407,7 @@ export const catalogService = {
             nama: savedRow.nama,
             sku: savedRow.sku,
             harga: savedRow.harga,
+            harga_modal: savedRow.harga_modal ?? 0,
             lacak_stok: savedRow.lacak_stok,
             updated_at: now,
             deleted_at: null,
@@ -489,7 +504,7 @@ export const catalogService = {
             .order('urutan', { ascending: true }),
           supabase
             .from('produk')
-            .select('id, merchant_id, kategori_id, nama, sku, harga, lacak_stok, updated_at, deleted_at')
+            .select('id, merchant_id, kategori_id, nama, sku, harga, harga_modal, lacak_stok, updated_at, deleted_at')
             .eq('merchant_id', merchantId)
             .is('deleted_at', null)
             .order('updated_at', { ascending: false }),
@@ -550,6 +565,7 @@ export const catalogService = {
           nama: String(p.nama),
           sku: p.sku ? String(p.sku) : null,
           harga: Number(p.harga || 0),
+          harga_modal: Math.max(0, Math.round(Number(p.harga_modal || 0))),
           lacak_stok: Boolean(p.lacak_stok),
           updated_at: String(p.updated_at || new Date().toISOString()),
           deleted_at: null,

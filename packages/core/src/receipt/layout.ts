@@ -2,7 +2,7 @@
 // Menyusun data transaksi menjadi byte array ESC/POS siap cetak
 // Format sesuai template brief §7
 
-import type { DataStruk } from '../types/index';
+import type { DataStruk, DataStrukShift } from '../types/index';
 import { formatRupiah } from '../utils/format';
 import {
   ESC_INIT,
@@ -209,6 +209,92 @@ export function buildKitchenTicket(data: DataStruk): Uint8Array {
   parts.push(separator('='));
 
   // Feed dan potong kertas
+  parts.push(feed(3));
+  parts.push(ESC_CUT);
+
+  return concatBytes(...parts);
+}
+
+/**
+ * Bangun byte array struk tutup shift (Z-Report) untuk printer thermal 58mm (32 karakter).
+ * Merangkum modal awal, tunai, QRIS, kas masuk/keluar laci (petty cash), ekspektasi, fisik, dan selisih.
+ */
+export function buildShiftSummaryReceipt(data: DataStrukShift): Uint8Array {
+  const parts: Uint8Array[] = [];
+
+  parts.push(ESC_INIT);
+
+  // Header toko & judul laporan shift
+  parts.push(ESC_ALIGN_CENTER);
+  parts.push(doubleSizeText(data.nama_merchant));
+  parts.push(centerText(data.alamat_merchant));
+  parts.push(centerText('LAPORAN TUTUP SHIFT'));
+  parts.push(feed(1));
+  parts.push(separator('='));
+
+  // Info perangkat, kasir, dan waktu shift
+  parts.push(leftText(`Device: ${data.device_kode}`));
+  parts.push(leftText(`Kasir : ${data.nama_kasir}`));
+  parts.push(leftText(`Buka  : ${data.dibuka_pada}`));
+  parts.push(leftText(`Tutup : ${data.ditutup_pada}`));
+  parts.push(separator());
+
+  // Ringkasan kas & penjualan
+  parts.push(labelValueLine('Kas Awal', formatRupiah(data.kas_awal)));
+  parts.push(labelValueLine('Tunai', `+${formatRupiah(data.total_tunai)}`));
+  parts.push(labelValueLine('QRIS', formatRupiah(data.total_qris)));
+
+  if (data.total_kas_masuk > 0) {
+    parts.push(labelValueLine('Kas Masuk Laci', `+${formatRupiah(data.total_kas_masuk)}`));
+  }
+  if (data.total_kas_keluar > 0) {
+    parts.push(labelValueLine('Kas Keluar Laci', `-${formatRupiah(data.total_kas_keluar)}`));
+  }
+
+  // Rincian mutasi kas laci jika ada
+  if (data.mutasi_kas && data.mutasi_kas.length > 0) {
+    parts.push(separator());
+    parts.push(leftText('Rincian Mutasi Kas:'));
+    for (const m of data.mutasi_kas) {
+      const prefix = m.tipe === 'masuk' ? '+' : '-';
+      const valStr = formatRupiah(m.nominal);
+      const maxLabelLen = Math.max(4, 31 - valStr.length);
+      const rawDesc = m.keterangan.trim() || (m.tipe === 'masuk' ? 'Kas Masuk' : 'Kas Keluar');
+      const rawLabel = `${prefix} ${rawDesc}`;
+      const label =
+        rawLabel.length > maxLabelLen ? `${rawLabel.slice(0, maxLabelLen - 1)}.` : rawLabel;
+      parts.push(labelValueLine(label, valStr));
+    }
+  }
+
+  parts.push(separator());
+
+  // Rekonsiliasi kas fisik
+  parts.push(labelValueLine('Ekspektasi Kas', formatRupiah(data.total_ekspektasi)));
+
+  parts.push(ESC_ALIGN_LEFT);
+  const fisikLabel = 'KAS FISIK';
+  const fisikValue = formatRupiah(data.kas_akhir);
+  const fisikSpaces = 32 - fisikLabel.length - fisikValue.length;
+  const fisikLine = fisikLabel + ' '.repeat(Math.max(1, fisikSpaces)) + fisikValue;
+  parts.push(boldText(fisikLine));
+  parts.push(ESC_LF);
+
+  const selisihText =
+    data.selisih === 0
+      ? 'Pas (0)'
+      : data.selisih > 0
+      ? `+${formatRupiah(data.selisih)}`
+      : `-${formatRupiah(Math.abs(data.selisih))}`;
+  parts.push(labelValueLine('Selisih Kas', selisihText));
+
+  parts.push(separator());
+  parts.push(labelValueLine('Total Omzet', formatRupiah(data.total_tunai + data.total_qris)));
+  parts.push(labelValueLine('Jumlah Trx', `${data.jumlah_transaksi} trx`));
+  parts.push(separator('='));
+
+  parts.push(feed(1));
+  parts.push(centerText('Dicetak oleh Diko POS'));
   parts.push(feed(3));
   parts.push(ESC_CUT);
 

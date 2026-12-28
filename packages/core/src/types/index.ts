@@ -45,6 +45,7 @@ export interface Produk {
   nama: string;
   sku: string | null;
   harga: number; // Rupiah penuh, integer. BUKAN float/desimal.
+  harga_modal?: number; // Opsional, Rupiah penuh integer (HPP per menu)
   lacak_stok: boolean;
   updated_at: string;
   deleted_at: string | null;
@@ -186,4 +187,32 @@ export interface ItemStruk {
   harga_satuan: number;
   subtotal: number;
   catatan?: string; // Catatan khusus item
+}
+
+export interface MutasiKasShift {
+  id: string; // UUIDv7
+  tipe: 'masuk' | 'keluar';
+  nominal: number; // Rupiah penuh integer (> 0)
+  keterangan: string;
+  waktu: string; // ISO 8601
+  kasir_nama: string;
+}
+
+export interface DataStrukShift {
+  nama_merchant: string;
+  alamat_merchant: string;
+  device_kode: string;
+  nama_kasir: string;
+  dibuka_pada: string;
+  ditutup_pada: string;
+  kas_awal: number;
+  total_tunai: number;
+  total_qris: number;
+  total_kas_masuk: number;
+  total_kas_keluar: number;
+  total_ekspektasi: number;
+  kas_akhir: number;
+  selisih: number;
+  jumlah_transaksi: number;
+  mutasi_kas?: MutasiKasShift[];
 }

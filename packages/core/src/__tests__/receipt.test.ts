@@ -17,8 +17,13 @@ import {
   labelValueLine,
   separator,
 } from '../receipt/builder';
-import { buildReceipt, buildOpenDrawerCommand, buildKitchenTicket } from '../receipt/layout';
-import type { DataStruk } from '../types/index';
+import {
+  buildReceipt,
+  buildOpenDrawerCommand,
+  buildKitchenTicket,
+  buildShiftSummaryReceipt,
+} from '../receipt/layout';
+import type { DataStruk, DataStrukShift } from '../types/index';
 
 describe('ESC/POS constants', () => {
   it('ESC_INIT = 1B 40', () => {
@@ -279,6 +284,102 @@ describe('buildKitchenTicket', () => {
     expect(decoded).not.toContain('51.000');
     expect(decoded).not.toContain('QRIS');
     expect(decoded).not.toContain('Kembali');
+  });
+});
+
+describe('buildShiftSummaryReceipt', () => {
+  const baseShift: DataStrukShift = {
+    nama_merchant: 'Kedai Kopi Diko',
+    alamat_merchant: 'Jl. Merdeka No. 10',
+    device_kode: 'D1',
+    nama_kasir: 'Desia',
+    dibuka_pada: '08:00',
+    ditutup_pada: '16:30',
+    kas_awal: 150000,
+    total_tunai: 400000,
+    total_qris: 250000,
+    total_kas_masuk: 50000,
+    total_kas_keluar: 20000,
+    total_ekspektasi: 580000,
+    kas_akhir: 580000,
+    selisih: 0,
+    jumlah_transaksi: 18,
+    mutasi_kas: [
+      {
+        id: '019b0a10-0000-7000-8000-000000000001',
+        tipe: 'masuk',
+        nominal: 50000,
+        keterangan: 'Tambah uang pecahan',
+        waktu: '2026-12-28T04:00:00.000Z',
+        kasir_nama: 'Desia',
+      },
+      {
+        id: '019b0a10-0000-7000-8000-000000000002',
+        tipe: 'keluar',
+        nominal: 20000,
+        keterangan: 'Beli es batu',
+        waktu: '2026-12-28T06:00:00.000Z',
+        kasir_nama: 'Desia',
+      },
+    ],
+  };
+
+  it('dimulai dengan ESC_INIT (1B 40) dan diakhiri ESC_CUT (1D 56 42 00)', () => {
+    const result = buildShiftSummaryReceipt(baseShift);
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(result[0]).toBe(0x1b);
+    expect(result[1]).toBe(0x40);
+    const len = result.length;
+    expect(result[len - 4]).toBe(0x1d);
+    expect(result[len - 3]).toBe(0x56);
+    expect(result[len - 2]).toBe(0x42);
+    expect(result[len - 1]).toBe(0x00);
+  });
+
+  it('memuat ringkasan shift, kas masuk/keluar, rincian mutasi, dan selisih pas', () => {
+    const result = buildShiftSummaryReceipt(baseShift);
+    const decoded = new TextDecoder().decode(result);
+
+    expect(decoded).toContain('LAPORAN TUTUP SHIFT');
+    expect(decoded).toContain('Kedai Kopi Diko');
+    expect(decoded).toContain('Device: D1');
+    expect(decoded).toContain('Kasir : Desia');
+    expect(decoded).toContain('Kas Masuk Laci');
+    expect(decoded).toContain('Kas Keluar Laci');
+    expect(decoded).toContain('Rincian Mutasi Kas:');
+    expect(decoded).toContain('Beli es batu');
+    expect(decoded).toContain('KAS FISIK');
+    expect(decoded).toContain('Selisih Kas');
+    expect(decoded).toContain('Pas (0)');
+    expect(decoded).toContain('Total Omzet');
+    expect(decoded).toContain('18 trx');
+  });
+
+  it('menampilkan format selisih kurang dan lebih dengan benar', () => {
+    const kurang = new TextDecoder().decode(
+      buildShiftSummaryReceipt({ ...baseShift, kas_akhir: 575000, selisih: -5000 })
+    );
+    expect(kurang).toContain('-5.000');
+
+    const lebih = new TextDecoder().decode(
+      buildShiftSummaryReceipt({ ...baseShift, kas_akhir: 590000, selisih: 10000 })
+    );
+    expect(lebih).toContain('+10.000');
+  });
+
+  it('menyembunyikan bagian mutasi kas jika nilai 0 dan array kosong', () => {
+    const decoded = new TextDecoder().decode(
+      buildShiftSummaryReceipt({
+        ...baseShift,
+        total_kas_masuk: 0,
+        total_kas_keluar: 0,
+        mutasi_kas: [],
+      })
+    );
+
+    expect(decoded).not.toContain('Kas Masuk Laci');
+    expect(decoded).not.toContain('Kas Keluar Laci');
+    expect(decoded).not.toContain('Rincian Mutasi Kas:');
   });
 });
 

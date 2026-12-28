@@ -43,6 +43,7 @@ export function MenuPage() {
   const [formSku, setFormSku] = useState<string>('');
   const [isSkuManual, setIsSkuManual] = useState<boolean>(false);
   const [formHarga, setFormHarga] = useState<number>(0);
+  const [formHargaModal, setFormHargaModal] = useState<number>(0);
   const [formLacakStok, setFormLacakStok] = useState<boolean>(false);
   const [formStokAwal, setFormStokAwal] = useState<number>(0);
   const [formVariants, setFormVariants] = useState<VariantInput[]>([]);
@@ -106,6 +107,7 @@ export function MenuPage() {
       setFormSku(product.sku || '');
       setIsSkuManual(Boolean(product.sku));
       setFormHarga(product.harga);
+      setFormHargaModal(Math.max(0, Math.round(Number(product.harga_modal) || 0)));
       setFormLacakStok(product.lacak_stok);
       setFormStokAwal(0);
       setFormVariants(
@@ -122,6 +124,7 @@ export function MenuPage() {
       setFormSku('');
       setIsSkuManual(false);
       setFormHarga(10000);
+      setFormHargaModal(0);
       setFormLacakStok(true);
       setFormStokAwal(0);
       setFormVariants([]);
@@ -151,6 +154,7 @@ export function MenuPage() {
         kategori_id: formKategoriId || null,
         sku: finalSku,
         harga: Math.round(Number(formHarga)),
+        harga_modal: Math.max(0, Math.round(Number(formHargaModal) || 0)),
         lacak_stok: formLacakStok,
         variants: formVariants.filter((v) => v.nama.trim().length > 0),
       });
@@ -411,9 +415,25 @@ export function MenuPage() {
                       </span>
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--color-enamel-900)' }}>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--color-enamel-900)' }}>
                         {formatRupiahFull(p.harga)}
-                      </span>
+                      </div>
+                      {(p.harga_modal || 0) > 0 && (() => {
+                        const modal = p.harga_modal || 0;
+                        const marginPct = p.harga > 0 ? Math.round(((p.harga - modal) / p.harga) * 100) : 0;
+                        return (
+                          <div
+                            style={{
+                              fontSize: '0.6875rem',
+                              fontWeight: 600,
+                              color: marginPct >= 0 ? 'var(--color-enamel-600)' : '#B8504B',
+                              fontFamily: 'var(--font-mono)',
+                            }}
+                          >
+                            Modal {formatRupiahFull(modal)} • {marginPct}%
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -586,17 +606,48 @@ export function MenuPage() {
                     />
                   </div>
 
-                  <div className="bo-form-group" style={{ justifyContent: 'center' }}>
-                    <label className="bo-switch-label">
-                      <div
-                        className={`bo-switch ${formLacakStok ? 'active' : ''}`}
-                        onClick={() => setFormLacakStok(!formLacakStok)}
-                      >
-                        <div className="bo-switch-handle" />
-                      </div>
-                      <span>Lacak Stok di Gudang</span>
-                    </label>
+                  <div className="bo-form-group">
+                    <label className="bo-form-label">Harga Modal / HPP (Opsional, Rp)</label>
+                    <input
+                      type="number"
+                      className="bo-form-input"
+                      placeholder="0"
+                      min="0"
+                      step="1"
+                      value={formHargaModal || ''}
+                      onChange={(e) => setFormHargaModal(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                    />
+                    {formHarga > 0 && formHargaModal > 0 && (() => {
+                      const laba = formHarga - formHargaModal;
+                      const marginPct = Math.round((laba / formHarga) * 100);
+                      return (
+                        <div
+                          style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 600,
+                            marginTop: 4,
+                            color: laba >= 0 ? 'var(--color-enamel-600)' : '#B8504B',
+                          }}
+                        >
+                          {laba >= 0
+                            ? `Estimasi Laba: ${formatRupiahFull(laba)} (${marginPct}%)`
+                            : `Modal melebihi harga jual (-${formatRupiahFull(Math.abs(laba))})`}
+                        </div>
+                      );
+                    })()}
                   </div>
+                </div>
+
+                <div className="bo-form-group">
+                  <label className="bo-switch-label">
+                    <div
+                      className={`bo-switch ${formLacakStok ? 'active' : ''}`}
+                      onClick={() => setFormLacakStok(!formLacakStok)}
+                    >
+                      <div className="bo-switch-handle" />
+                    </div>
+                    <span>Lacak Stok di Gudang</span>
+                  </label>
                 </div>
 
                 {!editingProduct && formLacakStok && (

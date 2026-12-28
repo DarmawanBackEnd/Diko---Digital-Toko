@@ -45,6 +45,7 @@ export default function ProdukPage() {
   const [formSku, setFormSku] = useState<string>('');
   const [isSkuManual, setIsSkuManual] = useState<boolean>(false);
   const [formHarga, setFormHarga] = useState<number>(0);
+  const [formHargaModal, setFormHargaModal] = useState<number>(0);
   const [formLacakStok, setFormLacakStok] = useState<boolean>(false);
   const [formStokAwal, setFormStokAwal] = useState<number>(0);
   const [formVariants, setFormVariants] = useState<VariantInput[]>([]);
@@ -111,6 +112,7 @@ export default function ProdukPage() {
       setFormSku(product.sku || '');
       setIsSkuManual(Boolean(product.sku));
       setFormHarga(product.harga);
+      setFormHargaModal(Math.max(0, Math.round(Number(product.harga_modal) || 0)));
       setFormLacakStok(product.lacak_stok);
       setFormStokAwal(0);
       setFormVariants(
@@ -128,6 +130,7 @@ export default function ProdukPage() {
       setFormSku('');
       setIsSkuManual(false);
       setFormHarga(15000);
+      setFormHargaModal(0);
       setFormLacakStok(false);
       setFormStokAwal(0);
       setFormVariants([]);
@@ -185,6 +188,7 @@ export default function ProdukPage() {
       kategori_id: formKategoriId || null,
       sku: finalSku,
       harga: formHarga,
+      harga_modal: Math.max(0, Math.round(Number(formHargaModal) || 0)),
       lacak_stok: formLacakStok,
       variants: formVariants,
     });
@@ -412,8 +416,26 @@ export default function ProdukPage() {
                       <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--color-muted-foreground)' }}>
                         {p.sku || '-'}
                       </td>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--color-foreground)' }}>
-                        {formatRupiahFull(p.harga)}
+                      <td style={{ fontFamily: 'var(--font-mono)' }}>
+                        <div style={{ fontWeight: 700, color: 'var(--color-foreground)' }}>
+                          {formatRupiahFull(p.harga)}
+                        </div>
+                        {(p.harga_modal || 0) > 0 && (() => {
+                          const modal = p.harga_modal || 0;
+                          const marginPct = p.harga > 0 ? Math.round(((p.harga - modal) / p.harga) * 100) : 0;
+                          return (
+                            <div
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                marginTop: 2,
+                                color: marginPct >= 0 ? 'var(--color-enamel-600)' : '#B8504B',
+                              }}
+                            >
+                              Modal {formatRupiahFull(modal)} • {marginPct}%
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td>
                         {p.variants && p.variants.length > 0 ? (
@@ -569,6 +591,39 @@ export default function ProdukPage() {
                     />
                   </div>
 
+                  <div className="bo-form-group">
+                    <label className="bo-form-label">Harga Modal / HPP (Opsional, Rp)</label>
+                    <input
+                      type="number"
+                      className="bo-form-input"
+                      placeholder="0"
+                      min="0"
+                      step="1"
+                      value={formHargaModal || ''}
+                      onChange={(e) => setFormHargaModal(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                    />
+                    {formHarga > 0 && formHargaModal > 0 && (() => {
+                      const laba = formHarga - formHargaModal;
+                      const marginPct = Math.round((laba / formHarga) * 100);
+                      return (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            marginTop: 4,
+                            color: laba >= 0 ? 'var(--color-enamel-600)' : '#B8504B',
+                          }}
+                        >
+                          {laba >= 0
+                            ? `Estimasi Laba: ${formatRupiahFull(laba)} (${marginPct}%)`
+                            : `Modal melebihi harga jual (-${formatRupiahFull(Math.abs(laba))})`}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                <div className="bo-form-row">
                   <div className="bo-form-group">
                     <label className="bo-form-label">SKU / Kode Menu (Otomatis atau Custom)</label>
                     <div style={{ display: 'flex', gap: 6 }}>

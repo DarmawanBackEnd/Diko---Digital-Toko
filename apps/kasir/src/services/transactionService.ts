@@ -10,6 +10,7 @@ import {
   type ItemKeranjang,
   type MetodeBayar,
   type StatusTransaksi,
+  type MutasiKasShift,
 } from '@kasir-pintar/core';
 import { warehouseService } from './warehouseService';
 import { getSupabaseClient, DEFAULT_MERCHANT_UUID } from './supabaseClient';
@@ -153,6 +154,9 @@ export interface ClosedShiftRecord {
   kas_awal: number;
   total_tunai: number;
   total_qris: number;
+  total_kas_masuk?: number;
+  total_kas_keluar?: number;
+  mutasi_kas?: MutasiKasShift[];
   total_ekspektasi: number;
   kas_akhir: number;
   selisih: number;
@@ -747,6 +751,9 @@ export const transactionService = {
             kas_awal: Math.round(sh.kas_awal),
             total_tunai: Math.round(sh.total_tunai),
             total_qris: Math.round(sh.total_qris),
+            total_kas_masuk: Math.round(sh.total_kas_masuk || 0),
+            total_kas_keluar: Math.round(sh.total_kas_keluar || 0),
+            mutasi_kas: Array.isArray(sh.mutasi_kas) ? sh.mutasi_kas : [],
             total_transaksi: sh.jumlah_transaksi,
             kas_ekspektasi: Math.round(sh.total_ekspektasi),
             kas_akhir: Math.round(sh.kas_akhir),
