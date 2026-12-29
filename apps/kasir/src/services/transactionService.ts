@@ -173,26 +173,155 @@ const STORAGE_KEY_OFFLINE_MODE = 'diko_offline_mode_v1';
 
 const isBrowser = () => typeof window !== 'undefined';
 
-/**
- * Trigger notifikasi WhatsApp otomatis ke Owner secara fire-and-forget.
- * HANYA dipanggil dari background worker flushOutboxAsync() setelah data berhasil tersimpan di Supabase,
- * sehingga tidak pernah memblokir layar kasir maupun mengganggu status Outbox (Rule 2.2).
- */
-function notifyOwnerWhatsappBackground(body: Record<string, unknown>): void {
-  if (!isBrowser()) return;
+export interface OwnerWaDispatchResult {
+  ok: boolean;
+  status: 'sent' | 'simulated' | 'skipped' | 'offline' | 'failed';
+  targetPhone?: string;
+  message: string;
+}
+
+const inFlightWaRequests = new Map<string, Promise<OwnerWaDispatchResult>>();
+const completedWaResults = new Map<string, OwnerWaDispatchResult>();
+
+function resolveBackofficeBaseUrl(): string {
+  if (!isBrowser()) return '';
   const envUrl = (import.meta.env.VITE_BACKOFFICE_URL || '').trim().replace(/\/+$/, '');
   const isLocal =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-  const baseUrl = envUrl || (isLocal ? 'http://localhost:3000' : '');
-  if (!baseUrl) return;
+  return envUrl || (isLocal ? 'http://localhost:3000' : '');
+}
 
-  void fetch(`${baseUrl}/api/notifications/whatsapp`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  }).catch(() => {
-    // Sengaja diabaikan: kegagalan notifikasi WA tidak boleh membatalkan sync Outbox
-  });
+/**
+ * Pengirim notifikasi WhatsApp otomatis ke Owner via Backend Backoffice (Fonnte).
+ * Dideduplikasi berdasarkan refKey agar background worker Outbox dan modal Tutup Shift
+ * tidak pernah mengirim pesan ganda untuk shift/void yang sama.
+ */
+async function dispatchOwnerWhatsappAsync(
+  refKey: string,
+  body: Record<string, unknown>,
+  force = false
+): Promise<OwnerWaDispatchResult> {
+  if (!isBrowser()) {
+    return { ok: false, status: 'offline', message: 'Tidak tersedia di lingkungan non-browser.' };
+  }
+
+  const cached = completedWaResults.get(refKey);
+  if (cached && (cached.status === 'sent' || cached.status === 'simulated')) {
+    if (force) {
+      const targetSuffix = cached.targetPhone ? ` (${cached.targetPhone})` : '';
+      return {
+        ...cached,
+        message:
+          cached.status === 'sent'
+            ? `Rekap shift sudah terkirim ke WA Owner${targetSuffix}.`
+            : `Rekap shift sudah tercatat (Mode Simulasi)${targetSuffix}.`,
+      };
+    }
+    return cached;
+  }
+
+  const existingPromise = inFlightWaRequests.get(refKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  if (transactionService.isOfflineMode()) {
+    return {
+      ok: false,
+      status: 'offline',
+      message: 'Mode Offline — Rekap tersimpan di Outbox dan otomatis dikirim ke WA Owner saat online.',
+    };
+  }
+
+  const baseUrl = resolveBackofficeBaseUrl();
+  if (!baseUrl) {
+    return {
+      ok: false,
+      status: 'failed',
+      message: 'URL Backoffice belum dikonfigurasi (VITE_BACKOFFICE_URL).',
+    };
+  }
+
+  const task = (async (): Promise<OwnerWaDispatchResult> => {
+    try {
+      const res = await fetch(`${baseUrl}/api/notifications/whatsapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        skipped?: boolean;
+        reason?: string;
+        status?: 'sent' | 'simulated' | 'failed';
+        targetPhone?: string;
+        error?: string;
+      } | null;
+
+      if (!data) {
+        return {
+          ok: false,
+          status: 'failed',
+          message: `Respons server tidak valid (HTTP ${res.status}).`,
+        };
+      }
+
+      if (data.skipped) {
+        return {
+          ok: true,
+          status: 'skipped',
+          message: data.reason || 'Notifikasi WA Owner dilewati.',
+        };
+      }
+
+      if (res.ok && data.ok && data.status === 'sent') {
+        const result: OwnerWaDispatchResult = {
+          ok: true,
+          status: 'sent',
+          targetPhone: data.targetPhone,
+          message: data.targetPhone
+            ? `Rekap shift terkirim otomatis ke WA Owner (${data.targetPhone}).`
+            : 'Rekap shift terkirim otomatis ke WA Owner.',
+        };
+        completedWaResults.set(refKey, result);
+        return result;
+      }
+
+      if (res.ok && data.ok && data.status === 'simulated') {
+        const result: OwnerWaDispatchResult = {
+          ok: true,
+          status: 'simulated',
+          targetPhone: data.targetPhone,
+          message: data.targetPhone
+            ? `Mode Simulasi — Rekap shift dicatat untuk WA Owner (${data.targetPhone}).`
+            : 'Mode Simulasi — Rekap shift dicatat untuk WA Owner.',
+        };
+        completedWaResults.set(refKey, result);
+        return result;
+      }
+
+      return {
+        ok: false,
+        status: 'failed',
+        targetPhone: data.targetPhone,
+        message: data.error || `Gagal mengirim ke WA Owner (HTTP ${res.status}).`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 'failed',
+        message:
+          err instanceof Error
+            ? `Gagal terhubung ke server notifikasi: ${err.message}`
+            : 'Gagal terhubung ke server notifikasi WA Owner.',
+      };
+    } finally {
+      inFlightWaRequests.delete(refKey);
+    }
+  })();
+
+  inFlightWaRequests.set(refKey, task);
+  return task;
 }
 
 function minutesAgoIso(minutes: number): string {
@@ -763,7 +892,7 @@ export const transactionService = {
           succeededTxIds.add(item.record_id);
 
           if (isVoid) {
-            notifyOwnerWhatsappBackground({
+            void dispatchOwnerWhatsappAsync(`void:${txRow.id}`, {
               merchantId,
               eventType: 'tx_void',
               refKey: `void:${txRow.id}`,
@@ -806,7 +935,7 @@ export const transactionService = {
           succeededIds.add(item.id);
           succeededShiftIds.add(item.record_id);
 
-          notifyOwnerWhatsappBackground({
+          void dispatchOwnerWhatsappAsync(`shift:${shiftRow.id}`, {
             merchantId,
             eventType: 'shift_close',
             refKey: `shift:${shiftRow.id}`,
@@ -1072,6 +1201,55 @@ export const transactionService = {
     }
 
     return fullRecord;
+  },
+
+  // Kirim notifikasi Tutup Shift langsung ke WA Owner via Fonnte (dideduplikasi dengan background Outbox)
+  notifyOwnerShiftCloseAsync(
+    input: {
+      shiftId: string;
+      deviceKode: string;
+      kasirNama: string;
+      dibukaPada: string;
+      ditutupPada: string;
+      kasAwal: number;
+      totalTunai: number;
+      totalQris: number;
+      totalKasMasuk: number;
+      totalKasKeluar: number;
+      totalEkspektasi: number;
+      kasAkhir: number;
+      selisih: number;
+      jumlahTransaksi: number;
+      mutasiKas?: MutasiKasShift[];
+    },
+    force = false
+  ): Promise<OwnerWaDispatchResult> {
+    const merchantId = resolveMerchantUuid();
+    return dispatchOwnerWhatsappAsync(
+      `shift:${input.shiftId}`,
+      {
+        merchantId,
+        eventType: 'shift_close',
+        refKey: `shift:${input.shiftId}`,
+        shiftData: {
+          deviceKode: input.deviceKode,
+          kasirNama: input.kasirNama,
+          dibukaPada: input.dibukaPada,
+          ditutupPada: input.ditutupPada,
+          kasAwal: input.kasAwal,
+          totalTunai: input.totalTunai,
+          totalQris: input.totalQris,
+          totalKasMasuk: input.totalKasMasuk,
+          totalKasKeluar: input.totalKasKeluar,
+          totalEkspektasi: input.totalEkspektasi,
+          kasAkhir: input.kasAkhir,
+          selisih: input.selisih,
+          jumlahTransaksi: input.jumlahTransaksi,
+          mutasiKas: input.mutasiKas || [],
+        },
+      },
+      force
+    );
   },
 
   // Ringkasan status untuk indikator header

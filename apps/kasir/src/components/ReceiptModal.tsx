@@ -14,7 +14,6 @@ import {
   ChefHat,
   Layers,
   Copy,
-  MessageCircle,
   AlertTriangle,
   FileText,
   Download,
@@ -125,16 +124,6 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
     }
   };
 
-  const handleSendWhatsApp = () => {
-    const encoded = encodeURIComponent(buildDigitalReceiptText());
-    window.open(`https://wa.me/?text=${encoded}`, '_blank', 'noopener,noreferrer');
-    setPrintFeedback({
-      kind: 'success',
-      message: 'Membuka WhatsApp untuk mengirim struk digital',
-    });
-    setTimeout(() => setPrintFeedback(null), 3500);
-  };
-
   const handlePrint = (type: 'customer' | 'kitchen' | 'both') => {
     setPrintingType(type);
     const result = printerService.printReceipt(data, type);
@@ -156,7 +145,7 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
           kind: 'error',
           message:
             result.error ||
-            'Gagal mencetak struk. Transaksi tetap tersimpan aman — gunakan Cetak Ulang, Cetak PDF 58mm, atau Kirim WhatsApp.',
+            'Gagal mencetak struk. Transaksi tetap tersimpan aman — gunakan Cetak Ulang, Cetak PDF 58mm, atau Salin Teks Struk.',
         });
       }
     }, 180);
@@ -699,7 +688,7 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
           </div>
 
           {/* Baris Cadangan Struk Digital & PDF 58mm (Fallback jika printer thermal mati / habis kertas) */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
             <button
               type="button"
               className="btn btn-secondary"
@@ -712,7 +701,7 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
                 justifyContent: 'center',
                 gap: 6,
                 minHeight: 40,
-                padding: '0 10px',
+                padding: '0 8px',
                 fontSize: 12,
                 fontWeight: 600,
               }}
@@ -720,7 +709,7 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
               disabled={printingType !== null}
             >
               <FileText size={14} />
-              <span>{printingType === 'pdf' ? 'Menyiapkan...' : 'Cetak PDF 58mm'}</span>
+              <span>{printingType === 'pdf' ? 'Menyiapkan...' : 'PDF 58mm'}</span>
             </button>
 
             <button
@@ -735,7 +724,7 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
                 justifyContent: 'center',
                 gap: 6,
                 minHeight: 40,
-                padding: '0 10px',
+                padding: '0 8px',
                 fontSize: 12,
                 fontWeight: 600,
               }}
@@ -744,9 +733,7 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
               <Download size={14} />
               <span>Unduh .bin</span>
             </button>
-          </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <button
               type="button"
               className="btn btn-secondary"
@@ -759,36 +746,14 @@ export function ReceiptModal({ data, onClose, onNewTransaction }: ReceiptModalPr
                 justifyContent: 'center',
                 gap: 6,
                 minHeight: 40,
-                padding: '0 10px',
+                padding: '0 8px',
                 fontSize: 12,
                 fontWeight: 600,
               }}
               onClick={handleCopyReceipt}
             >
               <Copy size={14} />
-              <span>Salin Teks Struk</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{
-                background: 'rgba(16, 185, 129, 0.14)',
-                borderColor: 'rgba(16, 185, 129, 0.4)',
-                color: '#34D399',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-                minHeight: 40,
-                padding: '0 10px',
-                fontSize: 12,
-                fontWeight: 700,
-              }}
-              onClick={handleSendWhatsApp}
-            >
-              <MessageCircle size={14} />
-              <span>Kirim WhatsApp</span>
+              <span>Salin Teks</span>
             </button>
           </div>
 

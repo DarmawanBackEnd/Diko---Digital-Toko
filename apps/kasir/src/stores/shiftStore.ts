@@ -77,6 +77,7 @@ function persistShift(data: PersistedShift): void {
 }
 
 export interface ClosedShiftSummary {
+  shiftId: string;
   kasirNama: string;
   dibukaPadaIso: string;
   ditutupPadaIso: string;
@@ -216,10 +217,11 @@ export const useShiftStore = create<ShiftState>((set, get) => ({
     const selisih = cleanKasAkhir - totalEkspektasi;
     const nowIso = new Date().toISOString();
     const safeDibukaIso = dibukaPadaIso || nowIso;
+    const resolvedShiftId = shiftId || generateId();
 
     // Simpan ke riwayat shift lokal & outbox untuk audit pemilik (sinkron, zero await fetch)
     transactionService.recordClosedShift({
-      id: shiftId || generateId(),
+      id: resolvedShiftId,
       kasir_nama: kasirNama,
       dibuka_pada: safeDibukaIso,
       ditutup_pada: nowIso,
@@ -257,6 +259,7 @@ export const useShiftStore = create<ShiftState>((set, get) => ({
     });
 
     return {
+      shiftId: resolvedShiftId,
       kasirNama,
       dibukaPadaIso: safeDibukaIso,
       ditutupPadaIso: nowIso,

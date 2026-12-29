@@ -1,9 +1,10 @@
 // Modal Manajemen Shift Kasir Diko — Buka Shift, Petty Cash Laci & Tutup Shift
-// Menghitung ekspektasi uang kas fisik (Kas Awal + Tunai + Kas Masuk - Kas Keluar)
-// serta menyediakan Cetak Struk Tutup Shift 58mm (ESC/POS + PDF) & Kirim Rekap WA Owner.
+// Menghitung ekspektasi uang kas fisik (Kas Awal + Tunai + Kas Masuk - Kas Keluar),
+// menyediakan Cetak Struk Tutup Shift 58mm (ESC/POS + PDF), dan status WA Owner otomatis via Fonnte
+// langsung di dalam pop-up tanpa redirect ke aplikasi WhatsApp.
 // Menggunakan icon murni dari lucide-react (Bebas Emoticon) dan 100% sinkron lokal (Rule 2.2).
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   X,
   CheckCircle2,
@@ -18,12 +19,14 @@ import {
   ChevronDown,
   ChevronUp,
   AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { formatRupiah, type DataStrukShift } from '@kasir-pintar/core';
 import { useShiftStore, type ClosedShiftSummary } from '../stores/shiftStore';
 import { useAuthStore } from '../stores/authStore';
 import { kasirStaffService } from '../services/staffService';
 import { printerService } from '../services/printerService';
+import { transactionService } from '../services/transactionService';
 
 interface ShiftModalProps {
   onClose: () => void;
@@ -62,13 +65,6 @@ function formatDateTimeShort(iso: string): string {
   }
 }
 
-function normalizeWaPhone(raw?: string): string {
-  if (!raw) return '';
-  const digits = raw.replace(/\D/g, '');
-  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
-  return digits;
-}
-
 export function ShiftModal({ onClose }: ShiftModalProps) {
   const currentUser = useAuthStore((state) => state.currentUser);
   const device = useMemo(() => kasirStaffService.getDeviceProfile(), []);
@@ -98,11 +94,15 @@ export function ShiftModal({ onClose }: ShiftModalProps) {
   const [mutasiKeterangan, setMutasiKeterangan] = useState('');
   const [mutasiFeedback, setMutasiFeedback] = useState('');
 
-  // Print / Share feedback on summary
+  // Print / Copy feedback & WA Owner auto-status inside pop-up
   const [actionFeedback, setActionFeedback] = useState<{
     kind: 'ok' | 'warn';
     text: string;
   } | null>(null);
+  const [waStatus, setWaStatus] = useState<{
+    state: 'idle' | 'sending' | 'sent' | 'simulated' | 'skipped' | 'offline' | 'failed';
+    message: string;
+  }>({ state: 'idle', message: '' });
 
   const totalKasMasuk = useMemo(
     () => mutasiKas.filter((m) => m.tipe === 'masuk').reduce((s, m) => s + m.nominal, 0),
@@ -231,15 +231,62 @@ export function ShiftModal({ onClose }: ShiftModalProps) {
     }
   };
 
-  const handleSendWhatsApp = () => {
+  const sendOwnerWaReport = useCallback(
+    (summary: ClosedShiftSummary, force = false) => {
+      if (transactionService.isOfflineMode()) {
+        setWaStatus({
+          state: 'offline',
+          message:
+            'Mode Offline — Rekap tersimpan di Outbox dan akan otomatis dikirim ke WA Owner saat online.',
+        });
+        return;
+      }
+
+      setWaStatus({
+        state: 'sending',
+        message: 'Mengirim rekap tutup shift ke WA Owner via Fonnte...',
+      });
+
+      void transactionService
+        .notifyOwnerShiftCloseAsync(
+          {
+            shiftId: summary.shiftId,
+            deviceKode: device.kodePerangkat,
+            kasirNama: summary.kasirNama,
+            dibukaPada: summary.dibukaPadaIso,
+            ditutupPada: summary.ditutupPadaIso,
+            kasAwal: summary.kasAwal,
+            totalTunai: summary.totalTunai,
+            totalQris: summary.totalQris,
+            totalKasMasuk: summary.totalKasMasuk,
+            totalKasKeluar: summary.totalKasKeluar,
+            totalEkspektasi: summary.totalEkspektasi,
+            kasAkhir: summary.kasAkhir,
+            selisih: summary.selisih,
+            jumlahTransaksi: summary.jumlahTransaksi,
+            mutasiKas: summary.mutasiKas,
+          },
+          force
+        )
+        .then((res) => {
+          setWaStatus({ state: res.status, message: res.message });
+        });
+    },
+    [device.kodePerangkat]
+  );
+
+  // Tampilkan status pengiriman WA Owner otomatis di dalam pop-up saat tutup shift selesai
+  useEffect(() => {
+    if (!shiftSummary) {
+      setWaStatus({ state: 'idle', message: '' });
+      return;
+    }
+    sendOwnerWaReport(shiftSummary, false);
+  }, [shiftSummary, sendOwnerWaReport]);
+
+  const handleSendWaOwner = () => {
     if (!shiftSummary) return;
-    const encoded = encodeURIComponent(buildWhatsAppShiftText(shiftSummary));
-    const phone = normalizeWaPhone(device.telepon);
-    const url =
-      phone.length >= 10
-        ? `https://wa.me/${phone}?text=${encoded}`
-        : `https://wa.me/?text=${encoded}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    sendOwnerWaReport(shiftSummary, true);
   };
 
   const handleCopyReport = async () => {
@@ -248,7 +295,7 @@ export function ShiftModal({ onClose }: ShiftModalProps) {
       await navigator.clipboard.writeText(buildWhatsAppShiftText(shiftSummary));
       setActionFeedback({ kind: 'ok', text: 'Rekap shift tersalin ke clipboard.' });
     } catch {
-      setActionFeedback({ kind: 'warn', text: 'Gagal menyalin otomatis. Gunakan tombol Kirim WA Owner.' });
+      setActionFeedback({ kind: 'warn', text: 'Gagal menyalin otomatis. Izinkan akses clipboard browser.' });
     }
   };
 
@@ -414,6 +461,55 @@ export function ShiftModal({ onClose }: ShiftModalProps) {
                 </div>
               </div>
 
+              {waStatus.state !== 'idle' && (
+                <div
+                  style={{
+                    marginTop: 10,
+                    padding: '9px 12px',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: 'var(--text-xs)',
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    background:
+                      waStatus.state === 'sent'
+                        ? 'var(--color-enamel-50)'
+                        : waStatus.state === 'failed'
+                        ? 'rgba(184, 80, 75, 0.1)'
+                        : waStatus.state === 'sending'
+                        ? 'var(--color-latar)'
+                        : 'rgba(160, 106, 27, 0.1)',
+                    color:
+                      waStatus.state === 'sent'
+                        ? 'var(--color-enamel-900)'
+                        : waStatus.state === 'failed'
+                        ? '#B8504B'
+                        : waStatus.state === 'sending'
+                        ? 'var(--color-enamel-900)'
+                        : '#A06A1B',
+                    border: `1px solid ${
+                      waStatus.state === 'sent'
+                        ? 'var(--color-enamel-400)'
+                        : waStatus.state === 'failed'
+                        ? 'rgba(184, 80, 75, 0.35)'
+                        : waStatus.state === 'sending'
+                        ? 'var(--color-garis)'
+                        : 'rgba(160, 106, 27, 0.35)'
+                    }`,
+                  }}
+                >
+                  {waStatus.state === 'sending' ? (
+                    <Loader2 size={14} style={{ flexShrink: 0 }} />
+                  ) : waStatus.state === 'sent' ? (
+                    <CheckCircle2 size={14} color="var(--color-enamel-600)" style={{ flexShrink: 0 }} />
+                  ) : (
+                    <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                  )}
+                  <span>{waStatus.message}</span>
+                </div>
+              )}
+
               {actionFeedback && (
                 <div
                   style={{
@@ -479,6 +575,7 @@ export function ShiftModal({ onClose }: ShiftModalProps) {
                 <button
                   type="button"
                   className="btn btn-secondary"
+                  disabled={waStatus.state === 'sending'}
                   style={{
                     minHeight: 42,
                     fontSize: '12px',
@@ -487,10 +584,16 @@ export function ShiftModal({ onClose }: ShiftModalProps) {
                     borderColor: 'var(--color-enamel-400)',
                     color: 'var(--color-enamel-900)',
                   }}
-                  onClick={handleSendWhatsApp}
+                  onClick={handleSendWaOwner}
                 >
                   <MessageCircle size={15} color="var(--color-enamel-600)" />
-                  <span>Kirim WA Owner</span>
+                  <span>
+                    {waStatus.state === 'sending'
+                      ? 'Mengirim WA...'
+                      : waStatus.state === 'sent' || waStatus.state === 'failed'
+                      ? 'Kirim Ulang WA Owner'
+                      : 'Kirim WA Owner'}
+                  </span>
                 </button>
                 <button
                   type="button"
