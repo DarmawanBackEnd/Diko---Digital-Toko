@@ -41,26 +41,36 @@ export async function POST(request: Request) {
 
   const eventName = typeof rawBody.event === 'string' ? rawBody.event.toLowerCase() : '';
   const data = isRecord(rawBody.data) ? rawBody.data : rawBody;
-  const txStatus = typeof data.status === 'string' ? data.status.toUpperCase() : '';
+  const txStatusStr = typeof data.status === 'string' ? data.status.toUpperCase() : '';
+  const txStatusBool = data.status === true;
   const isPaidEvent =
     eventName === 'payment.received' ||
     eventName === 'payment.success' ||
-    txStatus === 'SUCCESS' ||
-    txStatus === 'PAID';
+    txStatusBool ||
+    txStatusStr === 'SUCCESS' ||
+    txStatusStr === 'PAID';
 
   if (!isPaidEvent) {
-    return NextResponse.json({ ok: true, ignored: true, event: eventName || txStatus });
+    return NextResponse.json({ ok: true, ignored: true, event: eventName || txStatusStr });
   }
 
-  const mayarTxId =
-    typeof data.transactionId === 'string'
-      ? data.transactionId
-      : typeof data.id === 'string'
-      ? data.id
-      : '';
-  if (!mayarTxId) {
+  const candidateIds = [
+    typeof data.transactionId === 'string' ? data.transactionId.trim() : '',
+    typeof data.transaction_id === 'string' ? data.transaction_id.trim() : '',
+    typeof data.productId === 'string' ? data.productId.trim() : '',
+    typeof data.id === 'string' ? data.id.trim() : '',
+  ].filter(Boolean);
+
+  const descRaw = [
+    typeof data.description === 'string' ? data.description : '',
+    typeof data.productDescription === 'string' ? data.productDescription : '',
+  ].join(' ');
+  const invMatch = /INV-DKO-\d{8}-\d{4}/i.exec(descRaw);
+  const extractedInvoiceNumber = invMatch ? invMatch[0].toUpperCase() : '';
+
+  if (candidateIds.length === 0 && !extractedInvoiceNumber) {
     return NextResponse.json(
-      { ok: false, error: 'transactionId / id Mayar tidak ditemukan di payload.' },
+      { ok: false, error: 'transactionId / invoiceNumber tidak ditemukan di payload webhook.' },
       { status: 400 }
     );
   }
@@ -70,11 +80,26 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: 'Supabase belum dikonfigurasi.' }, { status: 500 });
   }
 
-  const { data: invoice } = await supabase
-    .from('langganan_invoice')
-    .select('id, merchant_id, plan_tier, status')
-    .eq('mayar_transaction_id', mayarTxId)
-    .maybeSingle();
+  let invoice: { id: string; merchant_id: string; plan_tier: string; status: string } | null = null;
+
+  if (candidateIds.length > 0) {
+    const { data: byTxId } = await supabase
+      .from('langganan_invoice')
+      .select('id, merchant_id, plan_tier, status')
+      .in('mayar_transaction_id', candidateIds)
+      .limit(1)
+      .maybeSingle();
+    if (byTxId) invoice = byTxId;
+  }
+
+  if (!invoice && extractedInvoiceNumber) {
+    const { data: byInvNo } = await supabase
+      .from('langganan_invoice')
+      .select('id, merchant_id, plan_tier, status')
+      .eq('invoice_number', extractedInvoiceNumber)
+      .maybeSingle();
+    if (byInvNo) invoice = byInvNo;
+  }
 
   if (!invoice) {
     return NextResponse.json({ ok: true, ignored: true, reason: 'Invoice tidak ditemukan.' });

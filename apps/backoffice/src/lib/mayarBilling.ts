@@ -48,13 +48,16 @@ export function getServerSupabaseClient(): SupabaseClient | null {
 export function getMayarProviderInfo(): MayarProviderInfo {
   const apiKey = (process.env.MAYAR_API_KEY || '').trim();
   const mode = (process.env.MAYAR_MODE || '').trim().toLowerCase();
+  const isSandbox = (process.env.MAYAR_SANDBOX || '').trim().toLowerCase() === 'true';
 
   if (apiKey && mode !== 'simulation') {
     return {
       provider: 'mayar_live',
-      label: 'Mayar.id Live Aktif',
+      label: isSandbox ? 'Mayar.id Sandbox Aktif' : 'Mayar.id Live Aktif',
       isLive: true,
-      envHint: 'Terhubung ke API pembayaran Mayar.id via MAYAR_API_KEY.',
+      envHint: isSandbox
+        ? 'Terhubung ke Mayar Sandbox (api.mayar.io) via MAYAR_API_KEY.'
+        : 'Terhubung ke API pembayaran Mayar.id via MAYAR_API_KEY.',
     };
   }
 
@@ -85,7 +88,11 @@ export async function createMayarCheckoutLink(
   }
 
   const apiKey = (process.env.MAYAR_API_KEY || '').trim();
-  const baseUrl = (process.env.MAYAR_API_BASE_URL || 'https://api.mayar.id/hl/v1')
+  const isSandbox = (process.env.MAYAR_SANDBOX || '').trim().toLowerCase() === 'true';
+  const defaultBaseUrl = isSandbox
+    ? 'https://api.mayar.io/hl/v1'
+    : 'https://api.mayar.id/hl/v1';
+  const baseUrl = (process.env.MAYAR_API_BASE_URL || defaultBaseUrl)
     .trim()
     .replace(/\/+$/, '');
 
@@ -104,7 +111,7 @@ export async function createMayarCheckoutLink(
         email: input.customerEmail || 'billing@dikopos.id',
         amount: Math.round(input.amount),
         mobile: input.customerPhone || '081234567890',
-        redirectUrl: input.redirectUrl,
+        redirectURL: input.redirectUrl,
         description: `Langganan ${input.planName} (${input.invoiceNumber})`,
         expiredAt: expiresAt,
       }),
@@ -114,7 +121,7 @@ export async function createMayarCheckoutLink(
     const data = (await res.json().catch(() => null)) as {
       statusCode?: number;
       messages?: string;
-      data?: { id?: string; transaction_id?: string; link?: string };
+      data?: { id?: string; transaction_id?: string; transactionId?: string; link?: string };
     } | null;
 
     if (!res.ok || !data?.data?.link) {
@@ -131,7 +138,8 @@ export async function createMayarCheckoutLink(
     return {
       ok: true,
       provider: 'mayar_live',
-      mayarTransactionId: data.data.transaction_id || data.data.id || null,
+      mayarTransactionId:
+        data.data.transactionId || data.data.transaction_id || data.data.id || null,
       paymentUrl: data.data.link,
       expiresAt,
     };
