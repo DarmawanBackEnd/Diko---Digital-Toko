@@ -3,6 +3,7 @@
 
 import { generateId, type PeranPengguna } from '@kasir-pintar/core';
 import { getSupabaseClient, DEFAULT_MERCHANT_UUID } from './supabaseClient';
+import type { PlanStatus, PlanTier } from '../lib/subscriptionPlans';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -29,6 +30,9 @@ export interface MerchantProfile {
   wa_owner_phone?: string;
   wa_notify_shift?: boolean;
   wa_notify_void?: boolean;
+  plan_tier?: PlanTier;
+  plan_status?: PlanStatus;
+  plan_active_until?: string | null;
   email_owner: string;
   kode_perangkat: string;
   nama_perangkat: string;
@@ -411,6 +415,9 @@ export const backofficeStaffService = {
       wa_owner_phone: string | null;
       wa_notify_shift: boolean | null;
       wa_notify_void: boolean | null;
+      plan_tier: string | null;
+      plan_status: string | null;
+      plan_active_until: string | null;
       email_owner: string | null;
       kode_pairing: string | null;
       created_at: string | null;
@@ -422,14 +429,14 @@ export const backofficeStaffService = {
           ? supabase
               .from('merchant')
               .select(
-                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, wa_owner_phone, wa_notify_shift, wa_notify_void, email_owner, kode_pairing, created_at'
+                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_image_url, qris_payload, wa_owner_phone, wa_notify_shift, wa_notify_void, plan_tier, plan_status, plan_active_until, email_owner, kode_pairing, created_at'
               )
               .eq('id', merchantId)
               .maybeSingle()
           : supabase
               .from('merchant')
               .select(
-                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_payload, wa_owner_phone, wa_notify_shift, wa_notify_void, email_owner, kode_pairing, created_at'
+                'id, nama, jenis_usaha, alamat, telepon, footer_struk, qris_payload, wa_owner_phone, wa_notify_shift, wa_notify_void, plan_tier, plan_status, plan_active_until, email_owner, kode_pairing, created_at'
               )
               .eq('id', merchantId)
               .maybeSingle();
@@ -463,6 +470,15 @@ export const backofficeStaffService = {
             wa_owner_phone: mRow.wa_owner_phone ?? undefined,
             wa_notify_shift: Boolean(mRow.wa_notify_shift),
             wa_notify_void: Boolean(mRow.wa_notify_void),
+            plan_tier:
+              mRow.plan_tier === 'pro_monthly' || mRow.plan_tier === 'pro_yearly'
+                ? mRow.plan_tier
+                : 'starter',
+            plan_status:
+              mRow.plan_status === 'past_due' || mRow.plan_status === 'canceled'
+                ? mRow.plan_status
+                : 'active',
+            plan_active_until: mRow.plan_active_until ?? null,
             email_owner: mRow.email_owner || currentMerchant.email_owner,
             kode_pairing: mRow.kode_pairing || currentMerchant.kode_pairing,
             terdaftar_pada: mRow.created_at || currentMerchant.terdaftar_pada,
@@ -589,6 +605,22 @@ export const backofficeStaffService = {
     }
 
     return { ok: true, merchant: updated };
+  },
+
+  updateLocalSubscriptionCache(sub: {
+    plan_tier: PlanTier;
+    plan_status: PlanStatus;
+    plan_active_until: string | null;
+  }): MerchantProfile {
+    const updated: MerchantProfile = {
+      ...this.getMerchant(),
+      plan_tier: sub.plan_tier,
+      plan_status: sub.plan_status,
+      plan_active_until: sub.plan_active_until,
+    };
+    this.saveMerchant(updated);
+    invalidateStaffCache();
+    return updated;
   },
 
   resetToDemoStore(): { merchant: MerchantProfile; staff: StaffMember[] } {

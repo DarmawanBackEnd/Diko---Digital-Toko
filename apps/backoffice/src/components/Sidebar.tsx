@@ -13,6 +13,7 @@ import {
   Receipt,
   BarChart3,
   Users,
+  CreditCard,
   Settings,
   Store,
   LogOut,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { backofficeStaffService } from '../services/staffService';
 import { authService, type BackofficeSessionMode } from '../services/authService';
+import { isProPlan } from '../lib/subscriptionPlans';
 
 export function Sidebar() {
   const pathname = usePathname();
@@ -27,12 +29,14 @@ export function Sidebar() {
   const [storeName, setStoreName] = useState('Diko Coffee & Eatery');
   const [ownerSubtitle, setOwnerSubtitle] = useState('Outlet Utama (D1)');
   const [sessionMode, setSessionMode] = useState<BackofficeSessionMode>('demo');
+  const [isPro, setIsPro] = useState(false);
 
   useEffect(() => {
     const m = backofficeStaffService.getMerchant();
     const mode = authService.getSessionMode();
     setStoreName(m.nama_toko);
     setSessionMode(mode);
+    setIsPro(isProPlan(m.plan_tier));
     setOwnerSubtitle(
       mode === 'demo'
         ? `Mode Demo • ${m.kode_perangkat}`
@@ -81,6 +85,12 @@ export function Sidebar() {
       href: '/staf',
       icon: Users,
       active: pathname.startsWith('/staf'),
+    },
+    {
+      label: 'Langganan & Tagihan',
+      href: '/langganan',
+      icon: CreditCard,
+      active: pathname.startsWith('/langganan'),
     },
     {
       label: 'Pengaturan Toko',
@@ -163,17 +173,33 @@ export function Sidebar() {
             <Store size={16} />
           </div>
           <div style={{ overflow: 'hidden', flex: 1 }}>
-            <div
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: '#FFFFFF',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {storeName}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: '#FFFFFF',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {storeName}
+              </div>
+              <span
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 800,
+                  letterSpacing: '0.04em',
+                  padding: '1px 6px',
+                  borderRadius: 999,
+                  background: isPro ? 'var(--color-enamel-400)' : 'rgba(255, 255, 255, 0.14)',
+                  color: isPro ? '#16343A' : 'rgba(255, 255, 255, 0.8)',
+                  flexShrink: 0,
+                }}
+              >
+                {isPro ? 'PRO' : 'FREE'}
+              </span>
             </div>
             <div
               style={{
